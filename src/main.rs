@@ -228,6 +228,8 @@ struct Config {
     sound_choice: usize,
     autostart_initialized: bool,
     ducking: bool,
+    loopback: bool,
+    loopback_balance: u32, // 0-100: 0 = mic only, 100 = loopback only
 }
 impl Default for Config {
     fn default() -> Self {
@@ -239,6 +241,8 @@ impl Default for Config {
             sound_choice: 0,
             autostart_initialized: false,
             ducking: true,
+            loopback: false,
+            loopback_balance: 50,
         }
     }
 }
@@ -268,6 +272,12 @@ impl Config {
                     }
                     "autostart_initialized" => c.autostart_initialized = v == "true",
                     "ducking" if matches!(v, "true" | "false") => c.ducking = v == "true",
+                    "loopback" if matches!(v, "true" | "false") => c.loopback = v == "true",
+                    "loopback_balance" => {
+                        if let Ok(n) = v.parse::<u32>() {
+                            c.loopback_balance = n.clamp(0, 100);
+                        }
+                    }
                     "sound_choice" => {
                         if let Ok(n) = v.parse::<usize>() {
                             if (1..=SOUND_CUES.len()).contains(&n) {
@@ -291,7 +301,7 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let tmp = p.with_extension("tmp");
-        fs::write(&tmp,format!("# TinyASR: Windows virtual-key number; language = ru, uk, en, auto\nhotkey_vk={}\nlanguage={}\nui_language={}\nsound={}\nsound_choice={}\nautostart_initialized={}\nducking={}\n",self.key,self.lang,self.ui.code(),self.sound,self.sound_choice + 1,self.autostart_initialized,self.ducking))?;
+        fs::write(&tmp,format!("# TinyASR: Windows virtual-key number; language = ru, uk, en, auto\nhotkey_vk={}\nlanguage={}\nui_language={}\nsound={}\nsound_choice={}\nautostart_initialized={}\nducking={}\nloopback={}\nloopback_balance={}\n",self.key,self.lang,self.ui.code(),self.sound,self.sound_choice + 1,self.autostart_initialized,self.ducking,self.loopback,self.loopback_balance))?;
         fs::rename(tmp, p)
     }
 }
@@ -479,7 +489,13 @@ impl App {
         {
             return;
         }
-        match speech::Recording::new() {
+        let (mode, mic_gain, loop_gain) = if self.cfg.loopback {
+            let balance = self.cfg.loopback_balance as f32 / 100.0;
+            (speech::Mode::Mixed, 1.0 - balance, balance)
+        } else {
+            (speech::Mode::MicOnly, 1.0, 0.0)
+        };
+        match speech::Recording::new(mode, mic_gain, loop_gain) {
             Ok(audio) => {
                 self.no_speech_until = None;
                 if self.cfg.ducking {
@@ -754,6 +770,36 @@ impl App {
             5,
             wide(t.ducking).as_ptr(),
         );
+        let loopback = CreatePopupMenu();
+        if !loopback.is_null() {
+            AppendMenuW(
+                loopback,
+                MF_STRING | if self.cfg.loopback { MF_CHECKED } else { 0 },
+                60,
+                wide(t.loopback_enable).as_ptr(),
+            );
+            AppendMenuW(loopback, MF_SEPARATOR, 0, null());
+            for (i, (label, val)) in [
+                (t.loopback_0, 0),
+                (t.loopback_25, 25),
+                (t.loopback_50, 50),
+                (t.loopback_75, 75),
+                (t.loopback_100, 100),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                AppendMenuW(
+                    loopback,
+                    MF_STRING | if busy { MF_GRAYED } else { 0 } | if self.cfg.loopback_balance == val { MF_CHECKED } else { 0 },
+                    61 + i,
+                    wide(label).as_ptr(),
+                );
+            }
+            if AppendMenuW(menu, MF_POPUP, loopback as usize, wide(t.loopback).as_ptr()) == 0 {
+                DestroyMenu(loopback);
+            }
+        }
         let auto = autostart::enabled();
         let auto_flags = match auto.as_ref() {
             Ok(true) => MF_CHECKED,
@@ -808,6 +854,15 @@ impl App {
                 if !self.cfg.ducking {
                     self.ducker.shutdown();
                 }
+                self.save(hwnd);
+            }
+            60 => {
+                self.cfg.loopback = !self.cfg.loopback;
+                self.save(hwnd);
+            }
+            61..=65 if !busy => {
+                let balances = [0, 25, 50, 75, 100];
+                self.cfg.loopback_balance = balances[(id - 61) as usize];
                 self.save(hwnd);
             }
             20..=23 if !busy => {
