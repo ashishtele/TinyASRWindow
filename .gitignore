@@ -1,0 +1,22 @@
+# Build artifacts
+target/
+*.exe
+*.pdb
+*.dll
+
+# Cargo
+Cargo.lock
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Models (large files - download from HF)
+tinyasr/models/*.gz
+jekaok-tinyasr/models/*.gz
