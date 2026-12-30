@@ -9,6 +9,7 @@ fn main() -> Result<(), String> {
     capture.start(1.0)?;
     println!("Play audio on the default output for five seconds.");
     std::thread::sleep(Duration::from_secs(5));
+    println!("Current playback level: {:.3}", capture.level());
     capture.stop();
     if let Some(error) = capture.check_error() {
         return Err(error);

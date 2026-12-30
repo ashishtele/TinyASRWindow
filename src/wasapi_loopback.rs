@@ -1,30 +1,28 @@
 use std::{
+    ffi::c_void,
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::channel,
-        Arc, Mutex,
+        mpsc::{channel, Sender},
+        Arc, Mutex, MutexGuard,
     },
+    thread::{self, JoinHandle},
     time::Duration,
 };
-
-use windows::Win32::{
-    Media::Audio::*,
-    System::Com::{
-        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-        COINIT_APARTMENTTHREADED,
-    },
+use windows::core::{Error as WinError, Result as WinResult, GUID};
+use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Media::Audio::{
+    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
 };
 
 pub const SAMPLE_RATE: u32 = 16000;
-const WAVE_FORMAT_PCM: u16 = 0x0001;
-const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
-const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
-
-const KSDATAFORMAT_SUBTYPE_PCM: windows::core::GUID =
-    windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
-const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
-    windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 60;
 
 #[derive(Clone, Copy)]
 enum CaptureFormat {
@@ -34,73 +32,91 @@ enum CaptureFormat {
     Pcm32,
 }
 
-pub struct WasapiLoopback {
-    running: Arc<Mutex<bool>>,
-    thread_handle: Option<std::thread::JoinHandle<()>>,
-    data: Arc<Mutex<Vec<f32>>>,
-    error: Arc<Mutex<Option<String>>>,
+struct Defer<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Defer<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Default)]
+struct Shared {
+    running: AtomicBool,
+    data: Mutex<Vec<f32>>,
+    error: Mutex<Option<String>>,
     error_flag: Arc<AtomicBool>,
 }
 
-struct ComApartment;
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
-        }
-    }
+pub struct WasapiLoopback {
+    shared: Arc<Shared>,
+    handle: Option<JoinHandle<()>>,
 }
 
 impl WasapiLoopback {
     pub fn new(error_flag: Arc<AtomicBool>) -> Result<Self, String> {
         Ok(Self {
-            running: Arc::new(Mutex::new(false)),
-            thread_handle: None,
-            data: Arc::new(Mutex::new(Vec::new())),
-            error: Arc::new(Mutex::new(None)),
-            error_flag,
+            shared: Arc::new(Shared {
+                error_flag,
+                ..Shared::default()
+            }),
+            handle: None,
         })
     }
 
     pub fn start(&mut self, gain: f32) -> Result<(), String> {
-        if self.thread_handle.is_some() {
+        if self.handle.is_some() {
             return Ok(());
         }
-
-        *self
-            .running
-            .lock()
-            .map_err(|_| "Loopback state lock failed")? = true;
-        let running = Arc::clone(&self.running);
-        let data = Arc::clone(&self.data);
-        let error = Arc::clone(&self.error);
-        let error_flag = Arc::clone(&self.error_flag);
-        let (ready_tx, ready_rx) = channel();
-
-        self.thread_handle = Some(std::thread::spawn(move || {
-            capture_thread(running, data, error, error_flag, gain, ready_tx);
-        }));
-
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err("Loopback capture thread stopped during initialization".into()),
+        self.shared.running.store(true, Ordering::Relaxed);
+        let (shared, (tx, rx)) = (Arc::clone(&self.shared), channel());
+        let h = thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                run_capture(&shared, gain, &tx)
+            }));
+            let err = match r {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => e.to_string(),
+                Err(p) => format!("Loopback thread panicked: {p:?}"),
+            };
+            let _ = tx.send(Err(err.clone()));
+            *lock(&shared.error) = Some(err);
+            shared.error_flag.store(true, Ordering::Relaxed);
+        });
+        let res = rx
+            .recv()
+            .unwrap_or_else(|_| Err("Loopback capture thread stopped".into()));
+        if res.is_ok() {
+            self.handle = Some(h);
+        } else {
+            let _ = h.join();
         }
+        res
     }
 
     pub fn take_data(&self) -> Vec<f32> {
-        std::mem::take(&mut *self.data.lock().unwrap())
+        std::mem::take(&mut *lock(&self.shared.data))
+    }
+
+    pub fn level(&self) -> f32 {
+        lock(&self.shared.data)
+            .iter()
+            .rev()
+            .take(SAMPLE_RATE as usize / 10)
+            .fold(0.0_f32, |m, s| m.max(s.abs()))
     }
 
     pub fn check_error(&self) -> Option<String> {
-        self.error.lock().map(|mut e| e.take()).unwrap_or(None)
+        lock(&self.shared.error).take()
     }
 
     pub fn stop(&mut self) {
-        *self.running.lock().unwrap() = false;
-        if let Some(handle) = self.thread_handle.take() {
-            let _ = handle.join();
+        self.shared.running.store(false, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
         }
     }
 }
@@ -111,276 +127,154 @@ impl Drop for WasapiLoopback {
     }
 }
 
-fn capture_thread(
-    running: Arc<Mutex<bool>>,
-    data: Arc<Mutex<Vec<f32>>>,
-    error: Arc<Mutex<Option<String>>>,
-    error_flag: Arc<AtomicBool>,
+unsafe fn run_capture(
+    shared: &Shared,
     gain: f32,
-    ready_tx: std::sync::mpsc::Sender<Result<(), String>>,
-) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if hr.is_err() {
-            return Err(format!("COM init failed: {:?}", hr));
-        }
-        let _apartment = ComApartment;
+    ready_tx: &Sender<Result<(), String>>,
+) -> WinResult<()> {
+    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+    let _com = Defer(|| CoUninitialize());
+    let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let client: IAudioClient = enumerator
+        .GetDefaultAudioEndpoint(eRender, eConsole)?
+        .Activate(CLSCTX_ALL, None)?;
+    let fmt_ptr = client.GetMixFormat()?;
+    let _fmt_mem = Defer(|| CoTaskMemFree(Some(fmt_ptr.cast::<c_void>())));
+    let (ch, src_rate) = ((*fmt_ptr).nChannels as usize, (*fmt_ptr).nSamplesPerSec);
+    let stride = (*fmt_ptr).nBlockAlign as usize;
+    let cap_fmt = detect_format(fmt_ptr)
+        .filter(|_| ch > 0 && src_rate > 0)
+        .ok_or_else(|| WinError::new(E_FAIL, "Unsupported system audio format"))?;
 
-        let enumerator: IMMDeviceEnumerator =
-            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
-                Ok(v) => v,
-                Err(e) => return Err(format!("Failed to create device enumerator: {:?}", e)),
+    // Shared-mode loopback requires initialization and packet reads in the same COM apartment.
+    client.Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_LOOPBACK,
+        1_000_000,
+        0,
+        fmt_ptr,
+        None,
+    )?;
+    drop(_fmt_mem);
+
+    let capture: IAudioCaptureClient = client.GetService()?;
+    client.Start()?;
+    let _stop = Defer(|| drop(client.Stop()));
+    let _ = ready_tx.send(Ok(()));
+
+    let (mut mono, mut resampled) = (Vec::new(), Vec::new());
+    while shared.running.load(Ordering::Relaxed) {
+        if capture.GetNextPacketSize()? == 0 {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let (mut ptr, mut frames, mut flags) = (ptr::null_mut(), 0, 0);
+        capture.GetBuffer(&mut ptr, &mut frames, &mut flags, None, None)?;
+        if frames > 0 {
+            let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
+            if !silent && ptr.is_null() {
+                let _ = capture.ReleaseBuffer(frames);
+                return Err(WinError::new(E_FAIL, "Missing system audio buffer"));
+            }
+            if silent {
+                mono.clear();
+                mono.resize(frames as usize, 0.0);
+            } else {
+                let bytes = std::slice::from_raw_parts(ptr, frames as usize * stride);
+                convert_into(&mut mono, bytes, ch, cap_fmt, gain);
+            }
+            let samples = if src_rate != SAMPLE_RATE {
+                resample_into(&mut resampled, &mono, src_rate, SAMPLE_RATE);
+                &resampled
+            } else {
+                &mono
             };
-        let device = match enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
-            Ok(v) => v,
-            Err(e) => return Err(format!("Failed to get default render device: {:?}", e)),
-        };
-        let client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
-            Ok(v) => v,
-            Err(e) => return Err(format!("Failed to activate audio client: {:?}", e)),
-        };
-        let format_ptr = match client.GetMixFormat() {
-            Ok(v) => v,
-            Err(e) => return Err(format!("Failed to get mix format: {:?}", e)),
-        };
-        let format = *format_ptr;
-        let capture_format = match detect_capture_format(format_ptr, format.wFormatTag) {
-            Some(format) => format,
-            None => {
-                CoTaskMemFree(Some(format_ptr.cast()));
-                return Err(format!(
-                    "Unsupported system audio format: tag={}, bits={}",
-                    { format.wFormatTag },
-                    { format.wBitsPerSample }
-                ));
-            }
-        };
-
-        let channels = format.nChannels as usize;
-        let source_rate = format.nSamplesPerSec;
-
-        // Shared-mode loopback works reliably only when initialization and
-        // capture_client calls happen in the same COM apartment/thread.
-        let hr = client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK,
-            1_000_000,
-            0,
-            &*format_ptr,
-            None,
-        );
-        if hr.is_err() {
-            CoTaskMemFree(Some(format_ptr.cast()));
-            return Err(format!("Failed to initialize audio client: {:?}", hr));
+            let mut buf = lock(&shared.data);
+            let keep = MAX_SAMPLES.saturating_sub(buf.len()).min(samples.len());
+            buf.extend_from_slice(&samples[..keep]);
         }
-
-        let capture_client: IAudioCaptureClient = match client.GetService() {
-            Ok(v) => v,
-            Err(e) => {
-                CoTaskMemFree(Some(format_ptr.cast()));
-                return Err(format!("Failed to get capture client: {:?}", e));
-            }
-        };
-        if let Err(e) = client.Start() {
-            CoTaskMemFree(Some(format_ptr.cast()));
-            return Err(format!("Failed to start capture: {:?}", e));
-        }
-        CoTaskMemFree(Some(format_ptr.cast()));
-
-        let _ = ready_tx.send(Ok(()));
-
-        while *running.lock().unwrap_or_else(|e| e.into_inner()) {
-            let frames = match capture_client.GetNextPacketSize() {
-                Ok(v) => v,
-                Err(e) => {
-                    let message = format!("GetNextPacketSize failed: {:?}", e);
-                    *error.lock().unwrap() = Some(message.clone());
-                    error_flag.store(true, Ordering::Relaxed);
-                    break;
-                }
-            };
-
-            if frames == 0 {
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-
-            let mut data_ptr: *mut u8 = ptr::null_mut();
-            let mut frames_read = 0;
-            let mut flags = 0;
-            if let Err(e) =
-                capture_client.GetBuffer(&mut data_ptr, &mut frames_read, &mut flags, None, None)
-            {
-                let message = format!("GetBuffer failed: {:?}", e);
-                *error.lock().unwrap() = Some(message.clone());
-                error_flag.store(true, Ordering::Relaxed);
-                break;
-            }
-
-            if frames_read > 0 {
-                let converted = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                    vec![0.0; frames_read as usize]
-                } else if !data_ptr.is_null() {
-                    convert_audio_to_mono(
-                        data_ptr,
-                        frames_read as usize,
-                        channels,
-                        capture_format,
-                        gain,
-                    )
-                } else {
-                    let _ = capture_client.ReleaseBuffer(frames_read);
-                    return Err("Missing system audio buffer".into());
-                };
-                let resampled = if source_rate != SAMPLE_RATE {
-                    resample_linear(&converted, source_rate, SAMPLE_RATE)
-                } else {
-                    converted
-                };
-                if let Ok(mut buf) = data.lock() {
-                    buf.extend_from_slice(&resampled);
-                }
-            }
-            capture_client
-                .ReleaseBuffer(frames_read)
-                .map_err(|e| format!("ReleaseBuffer failed: {e}"))?;
-        }
-
-        let _ = client.Stop();
-        Ok(())
-    }));
-
-    match result {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            let _ = ready_tx.send(Err(e.clone()));
-            *error.lock().unwrap() = Some(e);
-            error_flag.store(true, Ordering::Relaxed);
-        }
-        Err(panic) => {
-            let message = format!("Loopback thread panicked: {:?}", panic);
-            let _ = ready_tx.send(Err(message.clone()));
-            *error.lock().unwrap() = Some(message);
-            error_flag.store(true, Ordering::Relaxed);
-        }
+        capture.ReleaseBuffer(frames)?;
     }
+    Ok(())
 }
 
-fn detect_capture_format(format_ptr: *const WAVEFORMATEX, tag: u16) -> Option<CaptureFormat> {
-    unsafe {
-        let tag = u32::from(tag);
-        if tag == WAVE_FORMAT_EXTENSIBLE as u32 {
-            let ext = format_ptr as *const WAVEFORMATEXTENSIBLE;
-            let sub_format = std::ptr::addr_of!((*ext).SubFormat).read_unaligned();
-            if sub_format == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
-                return Some(CaptureFormat::Float32);
-            }
-            if sub_format == KSDATAFORMAT_SUBTYPE_PCM {
-                return pcm_format((*format_ptr).wBitsPerSample);
-            }
+unsafe fn detect_format(fmt: *const WAVEFORMATEX) -> Option<CaptureFormat> {
+    let mut tag = (*fmt).wFormatTag;
+    let bits = (*fmt).wBitsPerSample;
+    if usize::from((*fmt).nBlockAlign) * 8 != usize::from((*fmt).nChannels) * usize::from(bits) {
+        return None;
+    }
+    if tag == 0xFFFE {
+        if (*fmt).cbSize < 22 {
             return None;
         }
-        if tag == WAVE_FORMAT_IEEE_FLOAT as u32 {
-            return Some(CaptureFormat::Float32);
-        }
-        if tag == WAVE_FORMAT_PCM as u32 {
-            return pcm_format((*format_ptr).wBitsPerSample);
-        }
-        None
+        let sub = ptr::addr_of!((*(fmt as *const WAVEFORMATEXTENSIBLE)).SubFormat).read_unaligned();
+        let ks = |t: u128| GUID::from_u128((t << 96) | 0x0000_0010_8000_00aa_0038_9b71);
+        tag = [(1, ks(1)), (3, ks(3))]
+            .into_iter()
+            .find_map(|(t, g)| (sub == g).then_some(t))
+            .unwrap_or(0);
     }
-}
-
-fn pcm_format(bits: u16) -> Option<CaptureFormat> {
-    match bits {
-        16 => Some(CaptureFormat::Pcm16),
-        24 => Some(CaptureFormat::Pcm24),
-        32 => Some(CaptureFormat::Pcm32),
+    match (tag, bits) {
+        (3, 32) => Some(CaptureFormat::Float32),
+        (1, 16) => Some(CaptureFormat::Pcm16),
+        (1, 24) => Some(CaptureFormat::Pcm24),
+        (1, 32) => Some(CaptureFormat::Pcm32),
         _ => None,
     }
 }
 
-fn convert_audio_to_mono(
-    data_ptr: *const u8,
-    frames: usize,
-    channels: usize,
-    format: CaptureFormat,
-    gain: f32,
-) -> Vec<f32> {
-    if channels == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::with_capacity(frames);
-    unsafe {
-        match format {
-            CaptureFormat::Float32 => {
-                let data = std::slice::from_raw_parts(data_ptr as *const f32, frames * channels);
-                for frame in data.chunks_exact(channels) {
-                    let value = frame.iter().sum::<f32>() / channels as f32;
-                    out.push((value * gain).clamp(-1.0, 1.0));
-                }
-            }
-            CaptureFormat::Pcm16 => {
-                let data = std::slice::from_raw_parts(data_ptr as *const i16, frames * channels);
-                for frame in data.chunks_exact(channels) {
-                    let value =
-                        frame.iter().map(|v| *v as f32 / 32768.0).sum::<f32>() / channels as f32;
-                    out.push((value * gain).clamp(-1.0, 1.0));
-                }
-            }
-            CaptureFormat::Pcm24 => {
-                let data = std::slice::from_raw_parts(data_ptr, frames * channels * 3);
-                for frame in data.chunks_exact(channels * 3) {
-                    let mut sum = 0.0;
-                    for channel in frame.chunks_exact(3) {
-                        let raw = (channel[0] as i32)
-                            | ((channel[1] as i32) << 8)
-                            | ((channel[2] as i32) << 16);
-                        let signed = if raw & 0x800000 != 0 {
-                            raw - 0x1000000
-                        } else {
-                            raw
-                        };
-                        sum += signed as f32 / 8388608.0;
-                    }
-                    out.push((sum / channels as f32 * gain).clamp(-1.0, 1.0));
-                }
-            }
-            CaptureFormat::Pcm32 => {
-                let data = std::slice::from_raw_parts(data_ptr as *const i32, frames * channels);
-                for frame in data.chunks_exact(channels) {
-                    let value = frame.iter().map(|v| *v as f32 / 2147483648.0).sum::<f32>()
-                        / channels as f32;
-                    out.push((value * gain).clamp(-1.0, 1.0));
-                }
-            }
+fn convert_into(out: &mut Vec<f32>, bytes: &[u8], ch: usize, fmt: CaptureFormat, gain: f32) {
+    out.clear();
+    let (w, is_f32) = match fmt {
+        CaptureFormat::Float32 => (4, true),
+        CaptureFormat::Pcm16 => (2, false),
+        CaptureFormat::Pcm24 => (3, false),
+        CaptureFormat::Pcm32 => (4, false),
+    };
+    let decode = |c: &[u8]| {
+        let mut b = [0u8; 4];
+        b[4 - w..].copy_from_slice(c);
+        if is_f32 {
+            f32::from_le_bytes(b)
+        } else {
+            i32::from_le_bytes(b) as f32 / 2_147_483_648.0
         }
-    }
-    out
+    };
+    let inv = gain / ch as f32;
+    out.extend(
+        bytes
+            .chunks_exact(ch * w)
+            .map(|f| (f.chunks_exact(w).map(decode).sum::<f32>() * inv).clamp(-1.0, 1.0)),
+    );
 }
 
-fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+fn resample_into(out: &mut Vec<f32>, input: &[f32], from_rate: u32, to_rate: u32) {
+    out.clear();
     if from_rate == to_rate || input.is_empty() {
-        return input.to_vec();
+        return out.extend_from_slice(input);
     }
-    let ratio = from_rate as f64 / to_rate as f64;
-    let out_len = (input.len() as f64 / ratio).ceil() as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src_pos = i as f64 * ratio;
-        let idx = src_pos as usize;
-        let frac = src_pos - idx as f64;
-        if idx + 1 < input.len() {
-            out.push(input[idx] + (input[idx + 1] - input[idx]) * frac as f32);
-        } else if idx < input.len() {
-            out.push(input[idx]);
-        }
+    let (ratio, last) = (f64::from(from_rate) / f64::from(to_rate), input.len() - 1);
+    out.reserve((input.len() * to_rate as usize) / from_rate as usize + 1);
+    let mut i = 0usize;
+    while (i as f64 * ratio) as usize <= last {
+        let pos = i as f64 * ratio;
+        let idx = pos as usize;
+        let a = input[idx];
+        out.push(a + (input[(idx + 1).min(last)] - a) * (pos - idx as f64) as f32);
+        i += 1;
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resample_linear(input: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+        let mut out = Vec::new();
+        resample_into(&mut out, input, from_rate, to_rate);
+        out
+    }
 
     #[test]
     fn test_resample() {
@@ -391,9 +285,30 @@ mod tests {
 
     #[test]
     fn pcm16_is_converted_to_mono_and_gain_is_applied() {
-        let input = [16384i16, -16384i16];
-        let out = convert_audio_to_mono(input.as_ptr().cast(), 1, 2, CaptureFormat::Pcm16, 0.5);
-        assert_eq!(out.len(), 1);
-        assert!(out[0].abs() < 0.001);
+        let input = [16384i16, -16384, 16384, 16384].map(i16::to_le_bytes);
+        let mut out = Vec::new();
+        convert_into(&mut out, input.as_flattened(), 2, CaptureFormat::Pcm16, 0.5);
+        assert_eq!(out, [0.0, 0.25]);
+    }
+
+    #[test]
+    fn playback_requires_matching_frame_stride_and_float_width() {
+        let mut fmt = WAVEFORMATEX {
+            wFormatTag: 3,
+            nChannels: 2,
+            nBlockAlign: 8,
+            wBitsPerSample: 32,
+            ..Default::default()
+        };
+        assert!(matches!(
+            unsafe { detect_format(&fmt) },
+            Some(CaptureFormat::Float32)
+        ));
+        fmt.nBlockAlign = 4;
+        assert!(unsafe { detect_format(&fmt) }.is_none());
+        fmt.wBitsPerSample = 16;
+        assert!(unsafe { detect_format(&fmt) }.is_none());
+        fmt.wFormatTag = 0xFFFE;
+        assert!(unsafe { detect_format(&fmt) }.is_none());
     }
 }

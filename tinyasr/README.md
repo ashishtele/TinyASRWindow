@@ -1,4 +1,6 @@
-# TinyASR for Windows
+# TinyASR for Windows (historical notes)
+
+The duplicate Windows sources have been consolidated into the [root application](../README.md). Running Cargo here now uses the parent manifest. Use the root instructions for current settings, privacy, downloads and build requirements.
 
 [Русский](README.ru.md) · English · [Downloads](https://github.com/jekaok/TinyASR/releases)
 
@@ -38,7 +40,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The executable is `target\release\TinyASR.exe`. Both model files, the icon and the sound cues are embedded at build time. See [model provenance](models/SOURCES.txt), [third-party notices](THIRD_PARTY_NOTICES.md), and [release notes](CHANGELOG.md).
+From this folder the executable is `..\target\release\TinyASR.exe`. Both model files, the icon and the sound cues are embedded at build time. See [model provenance](../models/SOURCES.txt), [third-party notices](../THIRD_PARTY_NOTICES.md), and [release notes](../CHANGELOG.md).
 
 ## License
 

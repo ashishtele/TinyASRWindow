@@ -1,1 +1,188 @@
+#include <windows.h>
+#pragma code_page(65001)
+
 101 ICON "icon.ico"
+
+// Static dialog text: control ID (+ page offset for the small panels).
+#define LABEL(id, ru, en) id ru id + 1000 en
+STRINGTABLE
+BEGIN
+    LABEL(1, "Сохранить", "Save")
+    LABEL(2, "Закрыть", "Close")
+    LABEL(10, "Подготовка беседы", "Prepare a conversation")
+    LABEL(11, "01   /   ЛОКАЛЬНО", "01   /   ON DEVICE")
+    LABEL(12, "Имена только для подсказок. Все изменения подтверждаются вручную.", "Prioritize names for this call. TinyASR suggests changes; you decide what to keep.")
+    LABEL(13, "CSV / SQLite: kind,name,aliases   ·   варианты через |", "CSV / SQLite: kind,name,aliases   ·   separate aliases with |")
+    LABEL(100, "Нет справочника · без проверки имён", "No directory loaded · name checks off")
+    LABEL(101, "Загрузить CSV / SQLite…", "Import local CSV / SQLite…")
+    LABEL(102, "Попробовать демо", "Try fictional demo")
+    LABEL(103, "Поиск врача или препарата", "Find a physician or product")
+    LABEL(106, "Добавить", "Add")
+    LABEL(107, "Убрать", "Remove")
+    LABEL(108, "Контекст беседы · необязательно", "Focus for this call · optional")
+    LABEL(110, "Источник звука", "Conversation source")
+    LABEL(112, "Язык и микрофон из меню трея", "Recognition language and microphone from tray settings")
+    LABEL(115, "Есть согласие и разрешение на локальную расшифровку.", "I have consent and authorization to transcribe this conversation locally.")
+    LABEL(205, "Отметить фразу", "Mark latest line")
+    LABEL(206, "Завершить и проверить", "Stop and review")
+    LABEL(300, "Поиск по тексту", "Search transcript")
+    LABEL(303, "К следующей замене", "Next name check")
+    LABEL(304, "К следующей отметке", "Next bookmark")
+    LABEL(309, "Применить вариант", "Use selected name")
+    LABEL(310, "Оставить оригинал", "Keep original")
+    LABEL(311, "Текст для сохранения", "Reviewed text · what will be saved")
+    LABEL(313, "Изменить", "Edit text")
+    LABEL(315, "Сбросить", "Reset line")
+    LABEL(316, "Текст проверен. Разрешаю сохранить его локально в открытом виде.", "I reviewed the transcript and authorize saving the reviewed text locally as a plain text file.")
+    LABEL(317, "Сохранить текст", "Save reviewed text")
+    LABEL(320, "Лично · микрофон", "In person · microphone only")
+    LABEL(321, "Teams · звук ПК и микрофон", "Teams · playback + microphone")
+    LABEL(322, "Только звук ПК", "Playback only")
+    LABEL(323, "Локальный WAV", "Import a local WAV file")
+    LABEL(330, "Только выбранный микрофон. Реплики не разделяются по людям.", "Uses the selected microphone. A shared mic cannot distinguish individual speakers.")
+    LABEL(331, "Все приложения на выходе Windows и микрофон, даже если он отключён в Teams.", "Captures ALL apps on Windows default output plus the microphone, even if muted in Teams.")
+    LABEL(332, "Все приложения на выходе Windows. Микрофон выключен.", "Captures ALL apps on Windows default output. Your microphone stays off.")
+    LABEL(333, "Не включает микрофон и не изменяет WAV. Исходный файл останется на диске.", "No microphone or playback. The original WAV stays on disk and is not modified.")
+    LABEL(334, "Данные в памяти до сохранения. Нет записи аудио и уведомлений участникам.", "In memory until you save. No audio file is created. Participants are not notified.")
+    LABEL(335, "Начать расшифровку", "Start transcription")
+    LABEL(336, "Выбрать WAV…", "Choose WAV…")
+    LABEL(337, "Выберите источник звука.", "Choose a source.")
+    LABEL(338, "Удалить несохранённую беседу из памяти?", "Discard this unsaved conversation? This cannot be undone.")
+    LABEL(339, "Введите одну строку или скройте её.", "Enter a single nonempty line, or redact the line.")
+    LABEL(340, "Нет проверок для этой строки", "No name checks for this line")
+    LABEL(341, "Создаётся локальный индекс…", "Indexing the directory locally…")
+    LABEL(342, "Проверьте источник звука и согласие.", "Check your audio source and confirm consent before retrying.")
+    LABEL(343, "По умолчанию в Windows", "Windows default")
+    LABEL(344, "Замените одну фразу из 1–3 слов.", "Replace one phrase of 1–3 words.")
+    LABEL(345, "Проверьте строку", "Invalid or duplicate entry on line")
+    LABEL(346, "Отпустите для вставки. Меню приложения находится в трее.", "Release to paste. Use the system tray for meetings and settings.")
+    LABEL(347, "TinyASR | Беседа с врачом", "TinyASR | Private HCP conversation")
+    LABEL(411, "Микрофон для диктовки и встреч", "Microphone for dictation and meetings")
+    LABEL(413, "Учиться на моих исправлениях в TinyASR", "Learn from corrections I submit in TinyASR")
+    LABEL(414, "Исправьте одну фразу в двух диктовках. Текст других приложений не читается.", "Correct a phrase in two separate dictations to learn it. TinyASR never reads text from other apps.")
+    LABEL(417, "Пробная диктовка не сохраняется и не копируется.", "Practice stays here. No clipboard, history or learning.")
+    LABEL(510, "Одна запись в строке: GitHub или гит хаб = GitHub. Для удаления сотрите строку.", "One entry per line: GitHub or get hub = GitHub. Edit or remove a line to change a rule.")
+    LABEL(511, "Исправления (применяются после 2 диктовок)", "Corrections (active after 2 dictations)")
+    LABEL(513, "Стереть все исправления при сохранении", "Clear all learned corrections when saving")
+    LABEL(610, "Исправьте одну фразу (1–3 слова). После двух диктовок замена применяется автоматически. Сохраняется только пара фраз.", "Edit one phrase (1–3 words). After two separate dictations, the correction applies automatically. Only the phrase pair is saved locally.")
+    LABEL(609, "Вставить имя", "Insert selected name")
+    LABEL(613, "Применить", "Apply edit")
+    LABEL(615, "Отменить", "Cancel edit")
+    LABEL(712, "Сверьте имена, дозы и отрицания. Система может пропустить ошибки. Удалите личные данные.", "Verify names, doses and negations. Suggestions can be wrong or missing. Redact sensitive lines before saving.")
+    LABEL(713, "Только в памяти · изменения не сохраняются автоматически.", "Memory only   /   No automatic saves")
+    LABEL(813, "Выделите ошибку, найдите имя выше и вставьте его.", "Select text below, search the directory above, then insert a name.")
+    LABEL(902, "Отменить", "Discard")
+    LABEL(910, "Расшифровка беседы", "Conversation transcript")
+    LABEL(911, "02   /   ПОДГОТОВКА", "02   /   STARTING")
+    LABEL(912, "Только в памяти. После остановки проверьте текст.", "Memory only. Stop to review names and redact sensitive lines before saving.")
+END
+
+201 DIALOGEX 0, 0, 312, 230
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TinyASR"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "", 10, 12, 10, 288, 29
+    LTEXT "", 11, 12, 42, 288, 12
+    COMBOBOX 12, 12, 56, 288, 110, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    AUTOCHECKBOX "", 13, 12, 80, 288, 14
+    LTEXT "", 14, 12, 97, 288, 26
+    EDITTEXT 15, 12, 126, 288, 53, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    PUSHBUTTON "", 16, 12, 187, 102, 20
+    DEFPUSHBUTTON "", IDOK, 154, 187, 70, 20
+    PUSHBUTTON "", IDCANCEL, 230, 187, 70, 20
+    LTEXT "", 17, 12, 213, 288, 12
+END
+
+202 DIALOGEX 0, 0, 312, 250
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TinyASR"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "", 10, 12, 10, 288, 28
+    EDITTEXT 15, 12, 42, 288, 79, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    LTEXT "", 11, 12, 127, 288, 14
+    EDITTEXT 18, 12, 143, 288, 51, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    AUTOCHECKBOX "", 13, 12, 199, 288, 14
+    DEFPUSHBUTTON "", IDOK, 154, 220, 70, 20
+    PUSHBUTTON "", IDCANCEL, 230, 220, 70, 20
+END
+
+203 DIALOGEX 0, 0, 312, 172
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TinyASR"
+FONT 10, "Segoe UI"
+BEGIN
+    LTEXT "", 10, 12, 10, 288, 40
+    EDITTEXT 15, 12, 52, 288, 78, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    DEFPUSHBUTTON "", IDOK, 154, 140, 70, 20
+    PUSHBUTTON "", IDCANCEL, 230, 140, 70, 20
+END
+
+204 DIALOGEX 0, 0, 548, 342
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "TinyASR"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", 10, 14, 10, 337, 21, SS_NOPREFIX
+    RTEXT "", 11, 353, 13, 180, 16, SS_NOPREFIX
+    LTEXT "", 12, 14, 34, 519, 14, SS_NOPREFIX
+    CONTROL "", -1, "Static", SS_ETCHEDHORZ, 14, 50, 519, 1
+
+    LTEXT "", 100, 14, 61, 265, 14
+    PUSHBUTTON "", 101, 281, 56, 129, 21
+    PUSHBUTTON "", 102, 417, 56, 116, 21
+    LTEXT "", 103, 14, 83, 250, 12
+    EDITTEXT 104, 14, 97, 229, 18, ES_AUTOHSCROLL
+    LISTBOX 105, 14, 119, 229, 73, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON ">", 106, 251, 126, 44, 22
+    PUSHBUTTON "<", 107, 251, 155, 44, 22
+    LTEXT "", 108, 304, 83, 229, 12
+    LISTBOX 109, 304, 97, 229, 95, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    LTEXT "", 110, 14, 204, 229, 12
+    COMBOBOX 111, 14, 218, 229, 96, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL
+    LTEXT "", 112, 257, 204, 276, 12
+    LTEXT "", 113, 257, 219, 276, 26, SS_NOPREFIX
+    LTEXT "", 114, 14, 250, 519, 25, SS_NOPREFIX
+    AUTOCHECKBOX "", 115, 14, 277, 519, 15
+    PUSHBUTTON "", 116, 397, 307, 136, 23
+
+    LTEXT "", 200, 14, 60, 370, 14
+    RTEXT "", 201, 388, 60, 145, 14
+    EDITTEXT 202, 14, 79, 519, 181, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    LTEXT "", 203, 14, 269, 519, 28, SS_NOPREFIX
+    PUSHBUTTON "", 204, 14, 307, 100, 23
+    PUSHBUTTON "", 205, 123, 307, 123, 23
+    PUSHBUTTON "", 206, 397, 307, 136, 23
+
+    LTEXT "", 300, 14, 59, 214, 12
+    EDITTEXT 301, 14, 73, 217, 18, ES_AUTOHSCROLL
+    LISTBOX 302, 14, 96, 217, 160, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "", 303, 14, 262, 105, 20
+    PUSHBUTTON "", 304, 126, 262, 105, 20
+    LTEXT "", 305, 244, 59, 289, 12, SS_NOPREFIX
+    EDITTEXT 306, 244, 73, 289, 42, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    COMBOBOX 307, 244, 121, 289, 102, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    EDITTEXT 318, 244, 121, 289, 18, ES_AUTOHSCROLL | NOT WS_VISIBLE
+    COMBOBOX 308, 244, 144, 289, 102, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "", 309, 244, 167, 140, 19
+    PUSHBUTTON "", 310, 393, 167, 140, 19
+    LTEXT "", 311, 244, 192, 289, 12
+    EDITTEXT 312, 244, 205, 289, 51, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | ES_NOHIDESEL | WS_VSCROLL
+    PUSHBUTTON "", 313, 244, 262, 91, 20
+    PUSHBUTTON "", 314, 342, 262, 91, 20
+    PUSHBUTTON "", 315, 440, 262, 93, 20
+    AUTOCHECKBOX "", 316, 14, 286, 519, 15
+    PUSHBUTTON "", 317, 397, 307, 136, 23
+
+    PUSHBUTTON "", IDCANCEL, 292, 307, 97, 23
+    LTEXT "", 13, 14, 309, 270, 25, SS_NOPREFIX
+END
+
+// The indicator uses pixel dimensions supplied by SetWindowPos.
+205 DIALOGEX 0, 0, 1, 1
+STYLE WS_POPUP | WS_DISABLED
+EXSTYLE WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_TRANSPARENT
+BEGIN
+END

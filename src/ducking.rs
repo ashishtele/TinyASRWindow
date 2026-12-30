@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::{self, Read, Write},
     os::windows::process::CommandExt,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError},
     thread,
     time::{Duration, Instant},
@@ -15,8 +15,9 @@ use windows::{
     Win32::{
         Foundation::S_OK,
         Media::Audio::{
-            eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2,
-            IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            eRender, AudioSessionStateActive, IAudioSessionControl, IAudioSessionControl2,
+            IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+            DEVICE_STATE_ACTIVE,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -36,30 +37,25 @@ const MAX_DUCK: Duration = Duration::from_secs(63);
 
 #[derive(Default)]
 pub struct Ducker {
-    worker: Option<(Child, ChildStdin)>,
+    worker: Option<Child>,
 }
 impl Ducker {
     pub fn start(&mut self) -> io::Result<()> {
-        if let Some((proc, _)) = self.worker.as_mut() {
-            if proc.try_wait()?.is_some() {
-                self.worker.take();
+        if let Some(worker) = &mut self.worker {
+            if worker.try_wait()?.is_none() {
+                return self.send(START);
             }
         }
-        if self.worker.is_none() {
-            let mut proc = Command::new(std::env::current_exe()?)
+        self.worker = Some(
+            Command::new(std::env::current_exe()?)
                 .arg(ARG)
                 .arg(std::process::id().to_string())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .spawn()?;
-            let stdin = proc
-                .stdin
-                .take()
-                .ok_or_else(|| io::Error::other("worker pipe missing"))?;
-            self.worker = Some((proc, stdin));
-        }
+                .spawn()?,
+        );
         self.send(START)
     }
     pub fn stop(&mut self) {
@@ -70,7 +66,11 @@ impl Ducker {
         self.worker.take(); // closes pipe; the worker restores on EOF
     }
     fn send(&mut self, msg: u8) -> io::Result<()> {
-        if let Some((_, stdin)) = self.worker.as_mut() {
+        if let Some(worker) = &mut self.worker {
+            let stdin = worker
+                .stdin
+                .as_mut()
+                .ok_or_else(|| io::Error::other("worker pipe missing"))?;
             if let Err(err) = stdin.write_all(&[msg]) {
                 self.worker.take();
                 return Err(err);
@@ -118,12 +118,8 @@ impl<V: Volume> Drop for Lease<V> {
             match self.volume.read() {
                 // Never replace a new level set by the user or another app.
                 Some(current) if (current - self.applied).abs() > EPS => return,
-                Some(_) => {
-                    if self.volume.write(self.before) {
-                        return;
-                    }
-                }
-                None => {}
+                Some(_) if self.volume.write(self.before) => return,
+                _ => {}
             }
             if attempt < 2 {
                 thread::sleep(Duration::from_millis(10));
@@ -141,6 +137,27 @@ struct WindowsMixer {
     tray_pid: u32,
     active: HashMap<(String, String), Lease<ISimpleAudioVolume>>,
 }
+impl WindowsMixer {
+    unsafe fn track(&mut self, device: &str, session: IAudioSessionControl) -> Option<()> {
+        if session.GetState().ok()? != AudioSessionStateActive {
+            return None;
+        }
+        let control = session.cast::<IAudioSessionControl2>().ok()?;
+        let pid = control.GetProcessId().ok()?;
+        if pid == self.tray_pid || pid == 0 || control.IsSystemSoundsSession() == S_OK {
+            return None;
+        }
+        let instance = take_string(control.GetSessionInstanceIdentifier().ok()?)?;
+        let entry = self.active.entry((device.to_owned(), instance));
+        if let std::collections::hash_map::Entry::Vacant(slot) = entry {
+            let volume = session.cast::<ISimpleAudioVolume>().ok()?;
+            if !volume.GetMute().ok()?.as_bool() {
+                slot.insert(Lease::start(volume)?);
+            }
+        }
+        Some(())
+    }
+}
 impl Mixer for WindowsMixer {
     fn refresh(&mut self) {
         unsafe {
@@ -153,51 +170,20 @@ impl Mixer for WindowsMixer {
             let Ok(count) = devs.GetCount() else { return };
             for i in 0..count {
                 let Ok(dev) = devs.Item(i) else { continue };
-                let Ok(id) = dev.GetId() else { continue };
-                let name = take_string(id);
-                let Some(name) = name else { continue };
+                let Some(name) = dev.GetId().ok().and_then(|id| take_string(id)) else {
+                    continue;
+                };
                 let Ok(manager) = dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                     continue;
                 };
                 let Ok(sessions) = manager.GetSessionEnumerator() else {
                     continue;
                 };
-                let Ok(count) = sessions.GetCount() else {
-                    continue;
-                };
-                for j in 0..count {
-                    let Ok(session) = sessions.GetSession(j) else {
-                        continue;
-                    };
-                    if session.GetState().ok() != Some(AudioSessionStateActive) {
-                        continue;
-                    }
-                    let Ok(control) = session.cast::<IAudioSessionControl2>() else {
-                        continue;
-                    };
-                    let Ok(pid) = control.GetProcessId() else {
-                        continue;
-                    };
-                    if pid == self.tray_pid || pid == 0 || control.IsSystemSoundsSession() == S_OK {
-                        continue;
-                    }
-                    let Ok(instance) = control.GetSessionInstanceIdentifier() else {
-                        continue;
-                    };
-                    let Some(instance) = take_string(instance) else {
-                        continue;
-                    };
-                    let entry = self.active.entry((name.clone(), instance));
-                    if let std::collections::hash_map::Entry::Vacant(slot) = entry {
-                        let Ok(volume) = session.cast::<ISimpleAudioVolume>() else {
-                            continue;
-                        };
-                        if volume.GetMute().ok().is_none_or(|v| v.as_bool()) {
-                            continue;
-                        }
-                        if let Some(lease) = Lease::start(volume) {
-                            slot.insert(lease);
-                        }
+                let Ok(n) = sessions.GetCount() else { continue };
+                for j in 0..n {
+                    // Devices and sessions can disappear between enumeration and access.
+                    if let Ok(session) = sessions.GetSession(j) {
+                        self.track(&name, session);
                     }
                 }
             }
@@ -233,11 +219,7 @@ fn control(rx: Receiver<u8>, mix: &mut impl Mixer, max: Duration, refresh: Durat
                 until = Some(Instant::now() + max);
                 mix.refresh();
             }
-            Ok(STOP) => {
-                if until.take().is_some() {
-                    mix.restore();
-                }
-            }
+            Ok(STOP) if until.take().is_some() => mix.restore(),
             Ok(_) => {}
             Err(RecvTimeoutError::Timeout) if until.is_some() => {
                 if until.is_some_and(|at| Instant::now() < at) {

@@ -33,168 +33,77 @@ impl UiLanguage {
     }
 }
 
-pub(crate) struct Text {
-    pub(crate) model_error: &'static str,
-    pub(crate) recording: &'static str,
-    pub(crate) processing: &'static str,
-    pub(crate) binder: &'static str,
-    pub(crate) no_speech: &'static str,
-    pub(crate) ready: &'static str,
-    pub(crate) save_error: &'static str,
-    pub(crate) mic_error: &'static str,
-    pub(crate) recording_error: &'static str,
-    pub(crate) recognition_error: &'static str,
-    pub(crate) model_load_error: &'static str,
-    pub(crate) copied: &'static str,
-    pub(crate) clipboard_error: &'static str,
-    pub(crate) autostart_save_error: &'static str,
-    pub(crate) autostart_enable_error: &'static str,
-    pub(crate) recording_menu: &'static str,
-    pub(crate) meeting_mic: &'static str,
-    pub(crate) meeting_playback: &'static str,
-    pub(crate) meeting_active: &'static str,
-    pub(crate) stop_meeting: &'static str,
-    pub(crate) open_transcripts: &'static str,
-    pub(crate) mic_notice: &'static str,
-    pub(crate) playback_notice: &'static str,
-    pub(crate) meeting_error: &'static str,
-    pub(crate) folder_error: &'static str,
-    pub(crate) saved: &'static str,
-    pub(crate) recognizing_menu: &'static str,
-    pub(crate) idle_menu: &'static str,
-    pub(crate) auto_language: &'static str,
-    pub(crate) speech_language: &'static str,
-    pub(crate) enable_sounds: &'static str,
-    pub(crate) sounds: &'static str,
-    pub(crate) ducking: &'static str,
-    pub(crate) windows_startup: &'static str,
-    pub(crate) loopback: &'static str,
-    pub(crate) loopback_enable: &'static str,
-    pub(crate) loopback_0: &'static str,
-    pub(crate) loopback_25: &'static str,
-    pub(crate) loopback_50: &'static str,
-    pub(crate) loopback_75: &'static str,
-    pub(crate) loopback_100: &'static str,
-    pub(crate) exit: &'static str,
-    pub(crate) binding_hint: &'static str,
-    pub(crate) autostart_change_error: &'static str,
-    pub(crate) interface_language: &'static str,
-    pub(crate) start_error: &'static str,
-    pub(crate) class_error: &'static str,
-    pub(crate) window_error: &'static str,
-    pub(crate) hook_error: &'static str,
-    pub(crate) tray_error: &'static str,
-    pub(crate) shortcut: &'static str,
-    pub(crate) sound_labels: [&'static str; 4],
+macro_rules! translations {
+    ($($key:ident: $ru:literal, $en:literal;)*
+        @arrays $($field:ident: $size:literal, $rus:expr, $eng:expr;)*) => {
+        pub(crate) struct Text {
+            $(pub(crate) $key: &'static str,)*
+            $(pub(crate) $field: [&'static str; $size],)*
+        }
+        const RU: Text = Text { $($key: $ru,)* $($field: $rus,)* };
+        const EN: Text = Text { $($key: $en,)* $($field: $eng,)* };
+    };
 }
 
-const RU: Text = Text {
-    model_error: "ошибка модели",
-    recording: "запись",
-    processing: "обработка",
-    binder: "нажми новую клавишу",
-    no_speech: "Речь не распознана",
-    ready: "готово",
-    save_error: "Не удалось сохранить настройки.",
-    mic_error: "Микрофон не открылся. Проверь устройство и разрешения Windows.",
-    recording_error: "Запись прервалась: проверь микрофон.",
-    recognition_error: "Распознавание недоступно.",
-    model_load_error: "Встроенная модель не загрузилась.",
-    copied: "Текст в буфере обмена. Вставь его вручную.",
-    clipboard_error: "Буфер обмена занят. Не удалось вставить текст.",
-    autostart_save_error: "Не удалось сохранить настройку автозапуска.",
-    autostart_enable_error: "Не удалось включить автозапуск TinyASR.",
-    recording_menu: "Идёт запись",
-    meeting_mic: "Начать расшифровку встречи (система + микрофон)",
-    meeting_playback: "Начать расшифровку встречи (только система)",
-    meeting_active: "Идёт расшифровка встречи",
-    stop_meeting: "Остановить и сохранить расшифровку",
-    open_transcripts: "Открыть папку расшифровок",
-    mic_notice:
-        "Идёт расшифровка всего системного звука и микрофона, даже если микрофон выключен в Teams.",
-    playback_notice: "Идёт расшифровка всего системного звука. Микрофон не используется.",
-    meeting_error: "Ошибка расшифровки встречи:",
-    folder_error: "Не удалось открыть папку расшифровок.",
-    saved: "Расшифровка сохранена:",
-    recognizing_menu: "Распознавание…",
-    idle_menu: "Зажми клавишу, чтобы говорить",
-    auto_language: "Авто",
-    speech_language: "Язык распознавания",
-    enable_sounds: "Включить сигналы",
-    sounds: "Звуки",
-    ducking: "Приглушать звук при диктовке",
-    windows_startup: "Запускать с Windows",
-    loopback: "Системный звук",
-    loopback_enable: "Включить захват системного звука",
-    loopback_0: "Только микрофон (0%)",
-    loopback_25: "Микрофон 75% / Система 25%",
-    loopback_50: "Микрофон 50% / Система 50%",
-    loopback_75: "Микрофон 25% / Система 75%",
-    loopback_100: "Только системный звук (100%)",
-    exit: "Выход",
-    binding_hint: "Нажми клавишу, колёсико или боковую кнопку. Esc — отмена.",
-    autostart_change_error: "Не удалось изменить автозапуск TinyASR.",
-    interface_language: "Язык интерфейса",
-    start_error: "Не удалось запустить TinyASR.",
-    class_error: "Не удалось зарегистрировать окно TinyASR.",
-    window_error: "Не удалось создать окно TinyASR.",
-    hook_error: "Не удалось подключить горячую клавишу.",
-    tray_error: "Не удалось добавить значок в трей.",
-    shortcut: "Горячая клавиша",
-    sound_labels: ["Войлок", "Дерево", "Резина", "Капля"],
-};
-
-const EN: Text = Text {
-    model_error: "model error",
-    recording: "recording",
-    processing: "processing",
-    binder: "press a new shortcut",
-    no_speech: "No speech detected",
-    ready: "ready",
-    save_error: "Couldn't save settings.",
-    mic_error: "Couldn't open the microphone. Check the device and Windows permissions.",
-    recording_error: "Recording stopped unexpectedly. Check the microphone.",
-    recognition_error: "Speech recognition is unavailable.",
-    model_load_error: "Couldn't load the built-in model.",
-    copied: "Text copied to the clipboard. Paste it manually.",
-    clipboard_error: "The clipboard is busy. Couldn't paste the text.",
-    autostart_save_error: "Couldn't save the startup setting.",
-    autostart_enable_error: "Couldn't enable TinyASR at Windows startup.",
-    recording_menu: "Recording",
-    meeting_mic: "Start meeting (playback + mic)",
-    meeting_playback: "Start meeting (playback only)",
-    meeting_active: "Transcribing meeting",
-    stop_meeting: "Stop and save transcript",
-    open_transcripts: "Open transcripts folder",
-    mic_notice: "Transcribing all default playback and your microphone, even when muted in Teams.",
-    playback_notice: "Transcribing all default playback. Microphone is off.",
-    meeting_error: "Meeting transcription failed:",
-    folder_error: "Couldn't open the transcripts folder.",
-    saved: "Transcript saved:",
-    recognizing_menu: "Recognizing speech…",
-    idle_menu: "Hold the shortcut to dictate",
-    auto_language: "Auto",
-    speech_language: "Recognition language",
-    enable_sounds: "Enable sounds",
-    sounds: "Sounds",
-    ducking: "Lower other sounds during dictation",
-    windows_startup: "Start with Windows",
-    loopback: "System audio",
-    loopback_enable: "Capture system audio",
-    loopback_0: "Microphone only (0%)",
-    loopback_25: "Mic 75% / System 25%",
-    loopback_50: "Mic 50% / System 50%",
-    loopback_75: "Mic 25% / System 75%",
-    loopback_100: "System audio only (100%)",
-    exit: "Exit",
-    binding_hint: "Press a key, the mouse wheel, or a side button. Press Esc to cancel.",
-    autostart_change_error: "Couldn't change the TinyASR startup setting.",
-    interface_language: "Interface language",
-    start_error: "Couldn't start TinyASR.",
-    class_error: "Couldn't register the TinyASR window.",
-    window_error: "Couldn't create the TinyASR window.",
-    hook_error: "Couldn't set up the global shortcut.",
-    tray_error: "Couldn't add the tray icon.",
-    shortcut: "Shortcut",
-    sound_labels: ["Felt", "Wood", "Rubber", "Drop"],
-};
+translations! {
+    model_error: "ошибка модели", "model error";
+    recording: "запись", "recording";
+    processing: "обработка", "processing";
+    binder: "нажми новую клавишу", "press a new shortcut";
+    no_speech: "Речь не распознана", "No speech detected";
+    ready: "готово", "ready";
+    save_error: "Не удалось сохранить настройки.", "Couldn't save settings.";
+    mic_error: "Микрофон не открылся. Проверь устройство и разрешения Windows.", "Couldn't open the microphone. Check the device and Windows permissions.";
+    recording_error: "Запись прервалась: проверь микрофон.", "Recording stopped unexpectedly. Check the microphone.";
+    recognition_error: "Распознавание недоступно.", "Speech recognition is unavailable.";
+    model_load_error: "Встроенная модель не загрузилась.", "Couldn't load the built-in model.";
+    copied: "Текст в буфере обмена. Вставь его вручную.", "Text copied to the clipboard. Paste it manually.";
+    clipboard_error: "Буфер обмена занят. Не удалось вставить текст.", "The clipboard is busy. Couldn't paste the text.";
+    autostart_save_error: "Не удалось сохранить настройку автозапуска.", "Couldn't save the startup setting.";
+    autostart_enable_error: "Не удалось включить автозапуск TinyASR.", "Couldn't enable TinyASR at Windows startup.";
+    recording_menu: "Идёт запись", "Recording";
+    meeting_mic: "Начать расшифровку встречи (система + микрофон)", "Start meeting (playback + mic)";
+    meeting_playback: "Начать расшифровку встречи (только система)", "Start meeting (playback only)";
+    meeting_active: "Идёт расшифровка встречи", "Transcribing meeting";
+    stop_meeting: "Остановить и сохранить расшифровку", "Stop and save transcript";
+    open_transcripts: "Открыть папку расшифровок", "Open transcripts folder";
+    mic_notice: "Идёт расшифровка всего системного звука и микрофона, даже если микрофон выключен в Teams.", "Transcribing all default playback and your microphone, even when muted in Teams.";
+    playback_notice: "Идёт расшифровка всего системного звука. Микрофон не используется.", "Transcribing all default playback. Microphone is off.";
+    meeting_error: "Ошибка расшифровки встречи:", "Meeting transcription failed:";
+    folder_error: "Не удалось открыть папку расшифровок.", "Couldn't open the transcripts folder.";
+    saved: "Расшифровка сохранена:", "Transcript saved:";
+    recognizing_menu: "Распознавание…", "Recognizing speech…";
+    idle_menu: "Зажми клавишу, чтобы говорить", "Hold the shortcut to dictate";
+    auto_language: "Авто", "Auto";
+    speech_language: "Язык распознавания", "Recognition language";
+    enable_sounds: "Включить сигналы", "Enable sounds";
+    sounds: "Звуки", "Sounds";
+    ducking: "Приглушать звук при диктовке", "Lower other sounds during dictation";
+    windows_startup: "Запускать с Windows", "Start with Windows";
+    loopback: "Системный звук", "System audio";
+    loopback_enable: "Включить захват системного звука", "Capture system audio";
+    exit: "Выход", "Exit";
+    binding_hint: "Нажми клавишу, колёсико или боковую кнопку. Esc — отмена.", "Press a key, the mouse wheel, or a side button. Press Esc to cancel.";
+    autostart_change_error: "Не удалось изменить автозапуск TinyASR.", "Couldn't change the TinyASR startup setting.";
+    interface_language: "Язык интерфейса", "Interface language";
+    start_error: "Не удалось запустить TinyASR.", "Couldn't start TinyASR.";
+    class_error: "Не удалось зарегистрировать окно TinyASR.", "Couldn't register the TinyASR window.";
+    window_error: "Не удалось создать окно TinyASR.", "Couldn't create the TinyASR window.";
+    hook_error: "Не удалось подключить горячую клавишу.", "Couldn't set up the global shortcut.";
+    tray_error: "Не удалось добавить значок в трей.", "Couldn't add the tray icon.";
+    shortcut: "Горячая клавиша", "Shortcut";
+    private_conversation: "Конфиденциальная беседа с врачом…", "Private HCP conversation…";
+    start_dictation: "Начать диктовку", "Start dictation";
+    stop_dictation: "Остановить диктовку", "Stop dictation";
+    copy_last: "Копировать последнюю диктовку", "Copy last dictation";
+    correct_last: "Исправить диктовку…", "Correct last dictation…";
+    setup: "Настройка и микрофон…", "Setup and microphone…";
+    vocabulary: "Личный словарь…", "Personal vocabulary…";
+    @arrays
+    sound_labels: 4,
+        ["Войлок", "Дерево", "Резина", "Капля"],
+        ["Felt", "Wood", "Rubber", "Drop"];
+    balances: 5,
+        ["Только микрофон (0%)", "Микрофон 75% / Система 25%", "Микрофон 50% / Система 50%", "Микрофон 25% / Система 75%", "Только системный звук (100%)"],
+        ["Microphone only (0%)", "Mic 75% / System 25%", "Mic 50% / System 50%", "Mic 25% / System 75%", "System audio only (100%)"];
+}

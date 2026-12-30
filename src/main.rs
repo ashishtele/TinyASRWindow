@@ -1,12 +1,25 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(non_snake_case)]
 mod autostart;
+mod conversation;
 mod ducking;
+mod grounding;
 mod meeting;
+mod overlay;
+mod panels;
+mod phonetic;
+mod private_audio;
+mod review;
 mod speech;
+mod sqlite;
 mod ui;
+mod vocabulary;
 mod wasapi_loopback;
+mod weights;
+mod workspace;
+use panels::{Page, Panel};
 use ui::UiLanguage;
+use vocabulary::Vocabulary;
 #[cfg(not(windows))]
 compile_error!("TinyASR Dictation targets Windows.");
 use std::{
@@ -25,6 +38,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Globalization::GetUserDefaultUILanguage,
+    Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
     System::{
         DataExchange::*,
         LibraryLoader::GetModuleHandleW,
@@ -34,10 +48,6 @@ use windows_sys::Win32::{
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
-#[link(name = "winmm")]
-extern "system" {
-    fn PlaySoundW(sound: *const u16, module: HMODULE, flags: u32) -> i32;
-}
 const APP_ICON_ID: usize = 101;
 
 unsafe fn app_tray_icon() -> HICON {
@@ -78,6 +88,7 @@ const DEFAULT_KEY: u32 = VK_LCONTROL as u32;
 const MOD_DOWN: u32 = WM_APP + 5;
 const MOD_UP: u32 = WM_APP + 6;
 const MOD_CANCEL: u32 = WM_APP + 7;
+const WORKER_READY: u32 = WM_APP + 10;
 const MOD_RECORD: u32 = 1;
 const MOD_LEARN: u32 = 2;
 const MOD_CHORD: u32 = 3;
@@ -91,6 +102,7 @@ static HELD: AtomicBool = AtomicBool::new(false);
 static LEARN: AtomicBool = AtomicBool::new(false);
 static EAT_UP: AtomicU32 = AtomicU32::new(0);
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
+static INPUT_SERIAL: AtomicU32 = AtomicU32::new(0);
 thread_local! { static STATE:RefCell<Option<App>>=const {RefCell::new(None)}; }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -102,37 +114,27 @@ fn into_wide(dst: &mut [u16], s: &str) {
         *to = from;
     }
 }
+macro_rules! cue_pair {
+    ($name:literal) => {
+        [
+            include_bytes!(concat!("../sounds/", $name, "-start.wav")),
+            include_bytes!(concat!("../sounds/", $name, "-stop.wav")),
+        ]
+    };
+}
 const SOUND_CUES: [[&[u8]; 2]; 4] = [
-    [
-        include_bytes!("../sounds/01-Felt-start.wav"),
-        include_bytes!("../sounds/01-Felt-stop.wav"),
-    ],
-    [
-        include_bytes!("../sounds/02-Wood-start.wav"),
-        include_bytes!("../sounds/02-Wood-stop.wav"),
-    ],
-    [
-        include_bytes!("../sounds/03-Rubber-start.wav"),
-        include_bytes!("../sounds/03-Rubber-stop.wav"),
-    ],
-    [
-        include_bytes!("../sounds/04-Round-Pop-start.wav"),
-        include_bytes!("../sounds/04-Round-Pop-stop.wav"),
-    ],
+    cue_pair!("01-Felt"),
+    cue_pair!("02-Wood"),
+    cue_pair!("03-Rubber"),
+    cue_pair!("04-Round-Pop"),
 ];
 
 fn cue(choice: usize, start: bool) {
-    const SND_ASYNC: u32 = 0x0001;
-    const SND_NODEFAULT: u32 = 0x0002;
-    const SND_MEMORY: u32 = 0x0004;
-    let sound = SOUND_CUES[choice][if start { 0 } else { 1 }];
+    let sound = SOUND_CUES[choice][usize::from(!start)];
     // Static storage keeps the WAV valid until asynchronous playback ends.
+    let flags = SND_ASYNC | SND_NODEFAULT | SND_MEMORY;
     unsafe {
-        PlaySoundW(
-            sound.as_ptr().cast(),
-            null_mut(),
-            SND_ASYNC | SND_NODEFAULT | SND_MEMORY,
-        );
+        PlaySoundW(sound.as_ptr().cast(), null_mut(), flags);
     }
 }
 
@@ -161,20 +163,16 @@ fn embedded_cues_are_short_distinct_and_unclipped() {
     }
 }
 fn valid_key(k: u32) -> bool {
-    if mouse_button(k) {
-        return true;
+    let Ok(key) = u16::try_from(k) else {
+        return false;
+    };
+    match key {
+        VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2 => true,
+        VK_ESCAPE | VK_LWIN | VK_RWIN | VK_PACKET | VK_RMENU | VK_MENU | VK_SHIFT | VK_CONTROL => {
+            false
+        }
+        _ => (8..=254).contains(&key),
     }
-    (8..=254).contains(&k)
-        && ![
-            VK_ESCAPE, VK_LWIN, VK_RWIN, VK_PACKET, VK_RMENU, VK_MENU, VK_SHIFT, VK_CONTROL,
-        ]
-        .iter()
-        .any(|&key| k == u32::from(key))
-}
-fn mouse_button(k: u32) -> bool {
-    [VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
-        .iter()
-        .any(|v| u32::from(*v) == k)
 }
 fn mouse_press(msg: u32, data: u32) -> Option<(u32, bool)> {
     match msg {
@@ -207,13 +205,8 @@ fn key_name(k: u32, ui: UiLanguage) -> String {
             let sc = unsafe { MapVirtualKeyW(k, MAPVK_VK_TO_VSC_EX) };
             let extended = if sc & 0xff00 != 0 { 1 << 24 } else { 0 };
             let mut b = [0u16; 64];
-            let n = unsafe {
-                GetKeyNameTextW(
-                    ((sc & 0xff) << 16 | extended) as i32,
-                    b.as_mut_ptr(),
-                    b.len() as i32,
-                )
-            };
+            let code = ((sc & 0xff) << 16 | extended) as i32;
+            let n = unsafe { GetKeyNameTextW(code, b.as_mut_ptr(), b.len() as i32) };
             if n > 0 {
                 String::from_utf16_lossy(&b[..n as usize])
             } else {
@@ -234,10 +227,21 @@ struct Config {
     ducking: bool,
     loopback: bool,
     loopback_balance: u32, // 0-100: 0 = mic only, 100 = loopback only
+    microphone: String,
+    learning: bool,
+    setup_seen: bool,
 }
+const LANGS: [&str; 4] = ["ru", "uk", "en", "auto"];
+const BALANCES: [u32; 5] = [0, 25, 50, 75, 100];
+
 impl Default for Config {
     fn default() -> Self {
-        Self {
+        Self::parse("")
+    }
+}
+impl Config {
+    fn parse(data: &str) -> Self {
+        let mut c = Self {
             key: DEFAULT_KEY,
             lang: "ru".into(),
             ui: UiLanguage::default(),
@@ -247,55 +251,36 @@ impl Default for Config {
             ducking: true,
             loopback: false,
             loopback_balance: 50,
-        }
-    }
-}
-impl Config {
-    fn parse(data: &str) -> Self {
-        let mut c = Self::default();
+            microphone: String::new(),
+            learning: false,
+            setup_seen: false,
+        };
         for line in data.lines() {
-            if let Some((k, v)) = line.trim().split_once('=') {
-                let v = v.trim();
-                match k.trim() {
-                    "ui_language" => {
-                        if let Some(language) = UiLanguage::parse(v) {
-                            c.ui = language;
-                        }
-                    }
-                    "hotkey_vk" => {
-                        if let Ok(n) = v.parse() {
-                            if valid_key(n) {
-                                c.key = n
-                            }
-                        }
-                    }
-                    "language" => {
-                        if matches!(v, "ru" | "uk" | "en" | "auto") {
-                            c.lang = v.into()
-                        }
-                    }
-                    "autostart_initialized" => c.autostart_initialized = v == "true",
-                    "ducking" if matches!(v, "true" | "false") => c.ducking = v == "true",
-                    "loopback" if matches!(v, "true" | "false") => c.loopback = v == "true",
-                    "loopback_balance" => {
-                        if let Ok(n) = v.parse::<u32>() {
-                            c.loopback_balance = n.clamp(0, 100);
-                        }
-                    }
-                    "sound_choice" => {
-                        if let Ok(n) = v.parse::<usize>() {
-                            if (1..=SOUND_CUES.len()).contains(&n) {
-                                c.sound_choice = n - 1;
-                            }
-                        }
-                    }
-                    "sound" => {
-                        if matches!(v, "true" | "false") {
-                            c.sound = v == "true"
-                        }
-                    }
-                    _ => {}
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let v = v.trim();
+            match k.trim() {
+                "ui_language" => c.ui = UiLanguage::parse(v).unwrap_or(c.ui),
+                "hotkey_vk" => c.key = v.parse().ok().filter(|&k| valid_key(k)).unwrap_or(c.key),
+                "language" if LANGS.contains(&v) => v.clone_into(&mut c.lang),
+                "microphone" => v.clone_into(&mut c.microphone),
+                "learning" => c.learning = v == "true",
+                "setup_seen" => c.setup_seen = v == "true",
+                "autostart_initialized" => c.autostart_initialized = v == "true",
+                "ducking" => c.ducking = v.parse().unwrap_or(c.ducking),
+                "loopback" => c.loopback = v.parse().unwrap_or(c.loopback),
+                "loopback_balance" => {
+                    c.loopback_balance = v.parse().unwrap_or(c.loopback_balance).min(100)
                 }
+                "sound_choice" => {
+                    let n = v.parse().unwrap_or(0);
+                    if (1..=SOUND_CUES.len()).contains(&n) {
+                        c.sound_choice = n - 1;
+                    }
+                }
+                "sound" => c.sound = v.parse().unwrap_or(c.sound),
+                _ => {}
             }
         }
         c
@@ -305,19 +290,47 @@ impl Config {
             fs::create_dir_all(dir)?;
         }
         let tmp = p.with_extension("tmp");
-        fs::write(&tmp,format!("# TinyASR: Windows virtual-key number; language = ru, uk, en, auto\nhotkey_vk={}\nlanguage={}\nui_language={}\nsound={}\nsound_choice={}\nautostart_initialized={}\nducking={}\nloopback={}\nloopback_balance={}\n",self.key,self.lang,self.ui.code(),self.sound,self.sound_choice + 1,self.autostart_initialized,self.ducking,self.loopback,self.loopback_balance))?;
+        if self.microphone.contains(['\r', '\n']) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Invalid microphone name",
+            ));
+        }
+        fs::write(
+            &tmp,
+            format!(
+                concat!(
+                    "# TinyASR: Windows virtual-key number; language = ru, uk, en, auto\n",
+                    "hotkey_vk={}\nlanguage={}\nui_language={}\nsound={}\nsound_choice={}\n",
+                    "autostart_initialized={}\nducking={}\nloopback={}\nloopback_balance={}\n",
+                    "microphone={}\nlearning={}\nsetup_seen={}\n"
+                ),
+                self.key,
+                self.lang,
+                self.ui.code(),
+                self.sound,
+                self.sound_choice + 1,
+                self.autostart_initialized,
+                self.ducking,
+                self.loopback,
+                self.loopback_balance,
+                self.microphone,
+                self.learning,
+                self.setup_seen
+            ),
+        )?;
         fs::rename(tmp, p)
     }
 }
 fn config_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
         .join("TinyASR")
         .join("config.ini")
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Target {
     top: HWND,
     focus: HWND,
@@ -345,12 +358,12 @@ impl Target {
         })
     }
     unsafe fn still(self) -> bool {
-        !self.focus.is_null()
-            && Self::read(self.top).is_some_and(|t| t.focus == self.focus && t.pid == self.pid)
+        !self.focus.is_null() && Self::read(self.top) == Some(self)
     }
 }
 
 enum Job {
+    Private(conversation::Request),
     Dictation {
         pcm: Vec<f32>,
         rate: u32,
@@ -358,12 +371,14 @@ enum Job {
     },
     Meeting {
         with_mic: bool,
+        microphone: String,
         lang: String,
         ui: UiLanguage,
         stop: mpsc::Receiver<()>,
     },
 }
 enum Reply {
+    Private(conversation::Update),
     Ready,
     Error,
     Text(String),
@@ -374,6 +389,7 @@ struct Active {
     audio: speech::Recording,
     start: Instant,
     target: Option<Target>,
+    manual: bool,
 }
 struct Pending {
     text: String,
@@ -382,6 +398,13 @@ struct Pending {
 }
 struct App {
     cfg: Config,
+    overlay: overlay::Overlay,
+    panel: Option<Panel>,
+    workspace: Option<workspace::Workspace>,
+    vocabulary: Result<Vocabulary, String>,
+    last: String,
+    corrected: bool,
+    continuation: Option<(Target, u32, Instant, char)>,
     ducker: ducking::Ducker,
     path: PathBuf,
     ready: bool,
@@ -399,8 +422,7 @@ struct App {
     replies: mpsc::Receiver<Reply>,
 }
 impl App {
-    fn new() -> Self {
-        let path = config_path();
+    fn new(overlay: overlay::Overlay, path: PathBuf) -> Self {
         let mut cfg = fs::read_to_string(&path)
             .map(|t| Config::parse(&t))
             .unwrap_or_default();
@@ -415,37 +437,73 @@ impl App {
         let (jobs, rx) = mpsc::sync_channel::<Job>(1);
         let (sender, replies) = mpsc::channel();
         thread::spawn(move || {
+            // Wake the UI immediately; the timer also drains replies after modal dialogs.
+            let send = |reply| {
+                if sender.send(reply).is_err() {
+                    return false;
+                }
+                let hwnd = WINDOW.load(Relaxed) as HWND;
+                if !hwnd.is_null() {
+                    unsafe {
+                        PostMessageW(hwnd, WORKER_READY, 0, 0);
+                    }
+                }
+                true
+            };
             let m = match speech::model() {
                 Ok(m) => m,
                 Err(_) => {
-                    let _ = sender.send(Reply::Error);
+                    send(Reply::Error);
                     return;
                 }
             };
-            if sender.send(Reply::Ready).is_err() {
+            if !send(Reply::Ready) {
                 return;
             }
             while let Ok(job) = rx.recv() {
                 let reply = match job {
+                    Job::Private(request) => {
+                        Reply::Private(request.run(&m, |event| send(Reply::Private(event))))
+                    }
                     Job::Dictation { pcm, rate, lang } => {
                         Reply::Text(speech::recognize(&m, &pcm, rate, &lang))
                     }
                     Job::Meeting {
                         with_mic,
+                        microphone,
                         lang,
                         ui,
                         stop,
-                    } => Reply::MeetingDone(meeting::run(&m, &lang, with_mic, ui, stop, || {
-                        let _ = sender.send(Reply::MeetingStarted(with_mic));
-                    })),
+                    } => {
+                        let started = || {
+                            send(Reply::MeetingStarted(with_mic));
+                        };
+                        Reply::MeetingDone(meeting::run(
+                            &m,
+                            &lang,
+                            with_mic,
+                            &microphone,
+                            ui,
+                            stop,
+                            started,
+                        ))
+                    }
                 };
-                if sender.send(reply).is_err() {
+                if !send(reply) {
                     break;
                 }
             }
         });
         Self {
             cfg,
+            overlay,
+            panel: None,
+            workspace: None,
+            vocabulary: Vocabulary::load(&panels::vocabulary_path(&path))
+                .map_err(|e| e.to_string()),
+            last: String::new(),
+            corrected: false,
+            continuation: None,
             ducker: ducking::Ducker::default(),
             path,
             ready: false,
@@ -463,7 +521,17 @@ impl App {
             replies,
         }
     }
+    unsafe fn feedback(&self) {
+        self.overlay.update(
+            self.active.as_ref().map(|a| a.audio.level()),
+            self.processing && self.meeting.is_none(),
+        );
+    }
     unsafe fn tray(&self, hwnd: HWND, action: u32) -> bool {
+        self.feedback();
+        if let Some(p) = self.panel.as_ref().filter(|p| p.page == Page::Setup) {
+            p.practice_state(self.cfg.ui, self.active.is_some(), self.processing);
+        }
         let mut data: NOTIFYICONDATAW = zeroed();
         data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
         data.hWnd = hwnd;
@@ -473,6 +541,8 @@ impl App {
         let t = self.cfg.ui.text();
         let (ico, state) = if self.engine_failed {
             (IDI_ERROR, t.model_error)
+        } else if let Some(workspace) = &self.workspace {
+            workspace.tray_status()
         } else if self.meeting.is_some() && !self.processing {
             (IDI_WARNING, t.meeting_active)
         } else if self.active.is_some() {
@@ -491,13 +561,11 @@ impl App {
         } else {
             LoadIconW(null_mut(), ico)
         };
-        let tip = if self.meeting.is_some() {
+        let tip = if self.meeting.is_some() || self.workspace.is_some() {
             format!("TinyASR · {state}")
         } else {
-            format!(
-                "TinyASR · {state} · {}",
-                key_name(self.cfg.key, self.cfg.ui)
-            )
+            let key = key_name(self.cfg.key, self.cfg.ui);
+            format!("TinyASR · {state} · {key}")
         };
         into_wide(&mut data.szTip, &tip);
         Shell_NotifyIconW(action, &data) != 0
@@ -518,29 +586,41 @@ impl App {
             self.note(hwnd, self.cfg.ui.text().save_error);
         }
     }
-    unsafe fn begin(&mut self, hwnd: HWND, target: HWND) {
-        if self.active.is_some()
-            || self.meeting.is_some()
-            || self.processing
-            || self.pending.is_some()
+    fn busy(&self) -> bool {
+        self.active.is_some() || self.meeting.is_some() || self.processing || self.pending.is_some()
+    }
+    unsafe fn begin(&mut self, hwnd: HWND, target: HWND, manual: bool) {
+        if self.busy()
+            || self.workspace.is_some()
             || self.bind_until.is_some()
             || self.engine_failed
         {
             return;
         }
-        let (mode, mic_gain, loop_gain) = if self.cfg.loopback {
-            let balance = self.cfg.loopback_balance as f32 / 100.0;
-            if balance >= 1.0 {
-                (speech::Mode::LoopbackOnly, 0.0, 1.0)
-            } else if balance <= 0.0 {
-                (speech::Mode::MicOnly, 1.0, 0.0)
-            } else {
-                (speech::Mode::Mixed, 1.0 - balance, balance)
+        let microphone = if let Some(p) = &self.panel {
+            if p.page != Page::Setup || target != p.hwnd {
+                return;
             }
+            let Some(name) = p.selected_mic() else {
+                self.note(hwnd, self.cfg.ui.text().mic_error);
+                return;
+            };
+            name
         } else {
-            (speech::Mode::MicOnly, 1.0, 0.0)
+            &self.cfg.microphone
         };
-        match speech::Recording::new(mode, mic_gain, loop_gain) {
+        let balance = if self.cfg.loopback && self.panel.is_none() {
+            self.cfg.loopback_balance
+        } else {
+            0
+        };
+        let mode = match balance {
+            0 => speech::Mode::MicOnly,
+            100 => speech::Mode::LoopbackOnly,
+            _ => speech::Mode::Mixed,
+        };
+        let gain = balance as f32 / 100.0;
+        match speech::Recording::new(mode, 1.0 - gain, gain, microphone) {
             Ok(audio) => {
                 self.no_speech_until = None;
                 if self.cfg.ducking {
@@ -550,13 +630,14 @@ impl App {
                     audio,
                     start: Instant::now(),
                     target: Target::read(target),
+                    manual,
                 });
                 self.tray(hwnd, NIM_MODIFY);
                 if self.cfg.sound {
                     cue(self.cfg.sound_choice, true);
                 }
             }
-            Err(_) => self.note(hwnd, self.cfg.ui.text().mic_error),
+            Err(e) => self.note(hwnd, &format!("{} {e}", self.cfg.ui.text().mic_error)),
         }
     }
     unsafe fn end(&mut self, hwnd: HWND, error: bool) {
@@ -571,17 +652,14 @@ impl App {
         if error {
             self.note(hwnd, self.cfg.ui.text().recording_error);
         } else if pcm.len() >= rate as usize / 6 {
-            self.destination = active.target;
-            if self
-                .jobs
-                .try_send(Job::Dictation {
-                    pcm,
-                    rate,
-                    lang: self.cfg.lang.clone(),
-                })
-                .is_ok()
-            {
-                self.processing = true;
+            let job = Job::Dictation {
+                pcm,
+                rate,
+                lang: self.cfg.lang.clone(),
+            };
+            self.processing = self.jobs.try_send(job).is_ok();
+            if self.processing {
+                self.destination = active.target;
             } else {
                 self.note(hwnd, self.cfg.ui.text().recognition_error);
                 self.destination = None;
@@ -593,6 +671,7 @@ impl App {
         let (tx, stop) = mpsc::channel();
         let job = Job::Meeting {
             with_mic,
+            microphone: self.cfg.microphone.clone(),
             lang: self.cfg.lang.clone(),
             ui: self.cfg.ui,
             stop,
@@ -607,13 +686,11 @@ impl App {
         self.tray(hwnd, NIM_MODIFY);
     }
     unsafe fn stop_meeting(&mut self, hwnd: HWND) {
-        if let Some(stop) = &self.meeting {
-            if !self.processing {
-                // A closed receiver means the worker has already finished.
-                let _ = stop.send(());
-                self.processing = true;
-                self.tray(hwnd, NIM_MODIFY);
-            }
+        if let Some(stop) = self.meeting.as_ref().filter(|_| !self.processing) {
+            // A closed receiver means the worker has already finished.
+            let _ = stop.send(());
+            self.processing = true;
+            self.tray(hwnd, NIM_MODIFY);
         }
     }
     unsafe fn open_transcripts(&self, hwnd: HWND) {
@@ -632,7 +709,7 @@ impl App {
             Err(e) => self.note(hwnd, &format!("{} {e}", t.folder_error)),
         }
     }
-    unsafe fn cancel_modifier(&mut self, hwnd: HWND) {
+    unsafe fn cancel_recording(&mut self, hwnd: HWND) {
         self.mod_pending = None;
         if self.active.take().is_some() {
             self.ducker.stop();
@@ -643,6 +720,19 @@ impl App {
         }
     }
     unsafe fn tick(&mut self, hwnd: HWND) {
+        if let Some(workspace) = &self.workspace {
+            workspace.tick();
+        }
+        if self.active.is_some() || (self.processing && self.meeting.is_none()) {
+            self.feedback();
+        }
+        if self.continuation.is_some_and(|(target, serial, time, _)| {
+            serial != INPUT_SERIAL.load(Relaxed)
+                || !target.still()
+                || time.elapsed() > Duration::from_secs(30)
+        }) {
+            self.continuation = None;
+        }
         if self.no_speech_until.is_some_and(|at| Instant::now() >= at) {
             self.no_speech_until = None;
             self.tray(hwnd, NIM_MODIFY);
@@ -653,7 +743,7 @@ impl App {
             } else if Instant::now() >= at {
                 self.mod_pending = None;
                 if GetForegroundWindow() == target {
-                    self.begin(hwnd, target);
+                    self.begin(hwnd, target, false);
                 }
             }
         }
@@ -662,17 +752,33 @@ impl App {
             LEARN.store(false, Relaxed);
             self.tray(hwnd, NIM_MODIFY);
         }
-        if self.active.as_ref().is_some_and(|r| r.audio.failed()) {
-            self.end(hwnd, true);
-        } else if self
-            .active
-            .as_ref()
-            .is_some_and(|r| r.start.elapsed() >= Duration::from_secs(speech::LIMIT_SECONDS as u64))
-        {
-            self.end(hwnd, false);
+        if let Some(r) = &self.active {
+            let failed = r.audio.failed();
+            if failed || r.start.elapsed().as_secs() >= u64::from(speech::LIMIT_SECONDS) {
+                self.end(hwnd, failed);
+            }
         }
-        while let Ok(msg) = self.replies.try_recv() {
+        self.drain_replies(hwnd);
+    }
+    unsafe fn drain_replies(&mut self, hwnd: HWND) {
+        let t = self.cfg.ui.text();
+        loop {
+            let msg = match self.replies.try_recv() {
+                Ok(msg) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if !self.engine_failed {
+                        self.engine_failed = true;
+                        let error = conversation::Update::Finished(Err(t.recognition_error.into()));
+                        self.private_update(hwnd, error);
+                        self.tray(hwnd, NIM_MODIFY);
+                        self.note(hwnd, t.recognition_error);
+                    }
+                    break;
+                }
+            };
             match msg {
+                Reply::Private(update) => self.private_update(hwnd, update),
                 Reply::Ready => {
                     self.ready = true;
                     self.tray(hwnd, NIM_MODIFY);
@@ -682,11 +788,10 @@ impl App {
                     self.processing = false;
                     self.destination = None;
                     self.tray(hwnd, NIM_MODIFY);
-                    self.note(hwnd, self.cfg.ui.text().model_load_error);
+                    self.note(hwnd, t.model_load_error);
                 }
                 Reply::MeetingStarted(with_mic) => {
                     if !self.processing {
-                        let t = self.cfg.ui.text();
                         self.note(
                             hwnd,
                             if with_mic {
@@ -702,7 +807,6 @@ impl App {
                     self.processing = false;
                     KEY.store(self.cfg.key, Relaxed);
                     self.tray(hwnd, NIM_MODIFY);
-                    let t = self.cfg.ui.text();
                     match result {
                         Ok(Some(path)) => {
                             self.note(hwnd, &format!("{} {}", t.saved, path.display()))
@@ -717,11 +821,22 @@ impl App {
                 Reply::Text(text) => {
                     self.processing = false;
                     let target = self.destination.take();
-                    if text.is_empty() {
+                    if let Some(p) = &self.panel {
+                        p.practice_result(if text.is_empty() { t.no_speech } else { &text });
+                    } else if text.is_empty() {
                         // A quiet tooltip, not a system notification.
                         self.no_speech_until = Some(Instant::now() + Duration::from_secs(5));
                     } else {
                         self.no_speech_until = None;
+                        let text = match &self.vocabulary {
+                            Ok(v) => v.apply(&text, self.cfg.learning),
+                            Err(e) => {
+                                self.note(hwnd, e);
+                                text
+                            }
+                        };
+                        self.last.clone_from(&text);
+                        self.corrected = false;
                         self.pending = Some(Pending {
                             text,
                             target,
@@ -733,7 +848,9 @@ impl App {
                 }
             }
         }
-        self.try_paste(hwnd);
+        if self.pending.is_some() {
+            self.try_paste(hwnd);
+        }
     }
     unsafe fn try_paste(&mut self, hwnd: HWND) {
         self.try_paste_pending(hwnd);
@@ -751,7 +868,15 @@ impl App {
             self.pending = Some(p);
             return;
         }
-        if !clipboard(hwnd, &p.text) {
+        let joined = self.continuation.and_then(|(target, serial, time, last)| {
+            (ready
+                && Some(target) == p.target
+                && serial == INPUT_SERIAL.load(Relaxed)
+                && time.elapsed() <= Duration::from_secs(30))
+            .then(|| vocabulary::continuation(last, &p.text))
+        });
+        let to_paste = joined.as_deref().unwrap_or(&p.text);
+        if !clipboard(hwnd, to_paste) {
             if !timed_out {
                 self.pending = Some(p);
             } else {
@@ -759,6 +884,7 @@ impl App {
             }
             return;
         }
+        self.continuation = None;
         if !ready || Instant::now() >= p.deadline {
             self.note(hwnd, self.cfg.ui.text().copied);
         } else if p.target.is_some_and(|t| t.still()) && !modifiers_down() {
@@ -766,6 +892,9 @@ impl App {
             // may have received some or all of the key events.
             if !paste() {
                 self.note(hwnd, self.cfg.ui.text().copied);
+            } else if let (Some(target), Some(last)) = (p.target, p.text.chars().last()) {
+                self.continuation =
+                    Some((target, INPUT_SERIAL.load(Relaxed), Instant::now(), last));
             }
         } else {
             self.pending = Some(p);
@@ -804,15 +933,24 @@ impl App {
     }
 
     unsafe fn menu(&mut self, hwnd: HWND) {
+        if let Some(workspace) = &self.workspace {
+            ShowWindow(workspace.hwnd, SW_RESTORE);
+            SetForegroundWindow(workspace.hwnd);
+            return;
+        }
+        if let Some(p) = &self.panel {
+            ShowWindow(p.hwnd, SW_RESTORE);
+            SetForegroundWindow(p.hwnd);
+            return;
+        }
+        let previous = GetForegroundWindow();
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return;
         }
-        let busy = self.active.is_some()
-            || self.processing
-            || self.pending.is_some()
-            || self.meeting.is_some();
-        let t = self.cfg.ui.text();
+        let busy = self.busy();
+        let ui = self.cfg.ui;
+        let t = ui.text();
         let line = if self.meeting.is_some() && !self.processing {
             t.meeting_active
         } else if self.active.is_some() {
@@ -822,159 +960,99 @@ impl App {
         } else {
             t.idle_menu
         };
-        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(line).as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        let can_start = !busy && self.ready && self.bind_until.is_none();
-        if self.meeting.is_some() {
-            let flags = if self.processing {
-                MF_GRAYED
-            } else {
-                MF_STRING
-            };
-            AppendMenuW(menu, flags, 72, wide(t.stop_meeting).as_ptr());
+        let item = |id, label: &str, enabled| menu_item(menu, id, label, enabled, false);
+        let separator = || AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let can_start = !busy && self.ready && !self.engine_failed && self.bind_until.is_none();
+        let has_last = !self.last.is_empty() && !busy;
+        let can_correct = self.cfg.learning && has_last && !self.corrected && can_start;
+        item(0, line, false);
+        separator();
+        item(90, t.private_conversation, can_start);
+        separator();
+        if self.active.is_some() {
+            item(81, t.stop_dictation, true);
         } else {
-            let flags = if can_start { MF_STRING } else { MF_GRAYED };
-            AppendMenuW(menu, flags, 70, wide(t.meeting_mic).as_ptr());
-            AppendMenuW(menu, flags, 71, wide(t.meeting_playback).as_ptr());
+            item(80, t.start_dictation, can_start);
         }
-        AppendMenuW(menu, MF_STRING, 73, wide(t.open_transcripts).as_ptr());
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(
-            menu,
-            MF_STRING | if busy { MF_GRAYED } else { 0 },
-            1,
-            wide(&format!(
-                "{}: {}…",
-                t.shortcut,
-                key_name(self.cfg.key, self.cfg.ui)
-            ))
-            .as_ptr(),
-        );
-        let langs = CreatePopupMenu();
-        if !langs.is_null() {
-            for (i, (code, title)) in [
-                ("ru", "Русский"),
-                ("uk", "Українська"),
-                ("en", "English"),
-                ("auto", t.auto_language),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                AppendMenuW(
-                    langs,
-                    MF_STRING | if self.cfg.lang == code { MF_CHECKED } else { 0 },
-                    10 + i,
-                    wide(title).as_ptr(),
-                );
+        item(82, t.copy_last, has_last);
+        if self.cfg.learning {
+            item(83, t.correct_last, can_correct);
+        }
+        separator();
+        if self.meeting.is_some() {
+            item(72, t.stop_meeting, !self.processing);
+        } else {
+            item(70, t.meeting_mic, can_start);
+            item(71, t.meeting_playback, can_start);
+        }
+        item(73, t.open_transcripts, true);
+        separator();
+        item(84, t.setup, can_start);
+        item(85, t.vocabulary, can_start);
+        let key = key_name(self.cfg.key, ui);
+        item(1, &format!("{}: {key}…", t.shortcut), !busy);
+        submenu(menu, t.speech_language, !busy, |sub| {
+            let labels = ["Русский", "Українська", "English", t.auto_language];
+            for (i, label) in labels.into_iter().enumerate() {
+                menu_item(sub, 10 + i, label, true, self.cfg.lang == LANGS[i]);
             }
-            AppendMenuW(
-                menu,
-                MF_POPUP | if busy { MF_GRAYED } else { 0 },
-                langs as usize,
-                wide(t.speech_language).as_ptr(),
-            );
-        }
-        append_ui_language_menu(menu, self.cfg.ui);
-        let sounds = CreatePopupMenu();
-        if !sounds.is_null() {
-            AppendMenuW(
-                sounds,
-                MF_STRING | if self.cfg.sound { MF_CHECKED } else { 0 },
-                2,
-                wide(t.enable_sounds).as_ptr(),
-            );
+        });
+        append_ui_language_menu(menu, ui);
+        submenu(menu, t.sounds, true, |sounds| {
+            menu_item(sounds, 2, t.enable_sounds, true, self.cfg.sound);
             AppendMenuW(sounds, MF_SEPARATOR, 0, null());
             for (i, label) in t.sound_labels.iter().enumerate() {
-                AppendMenuW(
-                    sounds,
-                    MF_STRING | if busy { MF_GRAYED } else { 0 },
-                    20 + i,
-                    wide(label).as_ptr(),
-                );
+                menu_item(sounds, 20 + i, label, !busy, false);
             }
-            CheckMenuRadioItem(
-                sounds,
-                20,
-                23,
-                20 + self.cfg.sound_choice as u32,
-                MF_BYCOMMAND,
-            );
-            if AppendMenuW(menu, MF_POPUP, sounds as usize, wide(t.sounds).as_ptr()) == 0 {
-                DestroyMenu(sounds);
+            let choice = 20 + self.cfg.sound_choice as u32;
+            CheckMenuRadioItem(sounds, 20, 23, choice, MF_BYCOMMAND);
+        });
+        menu_item(menu, 5, t.ducking, true, self.cfg.ducking);
+        submenu(menu, t.loopback, true, |sub| {
+            menu_item(sub, 60, t.loopback_enable, true, self.cfg.loopback);
+            AppendMenuW(sub, MF_SEPARATOR, 0, null());
+            for (i, label) in t.balances.iter().enumerate() {
+                let selected = self.cfg.loopback_balance == BALANCES[i];
+                menu_item(sub, 61 + i, label, !busy, selected);
             }
-        }
-        AppendMenuW(
+        });
+        let auto = autostart::enabled().ok();
+        menu_item(
             menu,
-            MF_STRING | if self.cfg.ducking { MF_CHECKED } else { 0 },
-            5,
-            wide(t.ducking).as_ptr(),
-        );
-        let loopback = CreatePopupMenu();
-        if !loopback.is_null() {
-            AppendMenuW(
-                loopback,
-                MF_STRING | if self.cfg.loopback { MF_CHECKED } else { 0 },
-                60,
-                wide(t.loopback_enable).as_ptr(),
-            );
-            AppendMenuW(loopback, MF_SEPARATOR, 0, null());
-            for (i, (label, val)) in [
-                (t.loopback_0, 0),
-                (t.loopback_25, 25),
-                (t.loopback_50, 50),
-                (t.loopback_75, 75),
-                (t.loopback_100, 100),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                AppendMenuW(
-                    loopback,
-                    MF_STRING
-                        | if busy { MF_GRAYED } else { 0 }
-                        | if self.cfg.loopback_balance == val {
-                            MF_CHECKED
-                        } else {
-                            0
-                        },
-                    61 + i,
-                    wide(label).as_ptr(),
-                );
-            }
-            if AppendMenuW(menu, MF_POPUP, loopback as usize, wide(t.loopback).as_ptr()) == 0 {
-                DestroyMenu(loopback);
-            }
-        }
-        let auto = autostart::enabled();
-        let auto_flags = match auto.as_ref() {
-            Ok(true) => MF_CHECKED,
-            Ok(false) => 0,
-            Err(_) => MF_GRAYED,
-        };
-        AppendMenuW(
-            menu,
-            MF_STRING | auto_flags,
             4,
-            wide(t.windows_startup).as_ptr(),
+            t.windows_startup,
+            auto.is_some(),
+            auto == Some(true),
         );
-        AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        AppendMenuW(menu, MF_STRING, 3, wide(t.exit).as_ptr());
+        separator();
+        item(3, t.exit, true);
         let mut pt: POINT = zeroed();
         GetCursorPos(&mut pt);
         SetForegroundWindow(hwnd);
-        let id = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            null(),
-        );
+        let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+        let id = TrackPopupMenu(menu, flags, pt.x, pt.y, 0, hwnd, null());
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         match id {
+            90 if can_start => self.open_workspace(hwnd),
+            80 if can_start => {
+                SetForegroundWindow(previous);
+                self.begin(hwnd, previous, true);
+            }
+            81 => {
+                let target = self.active.as_ref().and_then(|a| a.target);
+                if target.is_some_and(|t| t.top == previous) {
+                    SetForegroundWindow(previous);
+                }
+                self.end(hwnd, false);
+            }
+            82 if has_last => {
+                let ok = clipboard(hwnd, &self.last);
+                self.note(hwnd, if ok { t.copied } else { t.clipboard_error });
+            }
+            83 if can_correct => self.open_panel(hwnd, Page::Correction),
+            84 if can_start => self.open_panel(hwnd, Page::Setup),
+            85 if can_start => self.open_panel(hwnd, Page::Vocabulary),
             70 | 71 if can_start => self.start_meeting(hwnd, id == 70),
             72 => self.stop_meeting(hwnd),
             73 => self.open_transcripts(hwnd),
@@ -984,75 +1062,62 @@ impl App {
                 self.tray(hwnd, NIM_MODIFY);
                 self.note(hwnd, t.binding_hint);
             }
-            2 => {
-                self.cfg.sound = !self.cfg.sound;
-                self.save(hwnd);
-            }
             3 => {
                 PostMessageW(hwnd, WM_CLOSE, 0, 0);
             }
             4 => {
-                if let Ok(enabled) = auto {
-                    if autostart::set_enabled(!enabled).is_err() {
-                        self.note(hwnd, t.autostart_change_error);
+                if auto.is_some_and(|on| autostart::set_enabled(!on).is_err()) {
+                    self.note(hwnd, t.autostart_change_error);
+                }
+            }
+            _ => {
+                match id {
+                    2 => self.cfg.sound = !self.cfg.sound,
+                    5 => {
+                        self.cfg.ducking = !self.cfg.ducking;
+                        if !self.cfg.ducking {
+                            self.ducker.shutdown();
+                        }
                     }
+                    60 => self.cfg.loopback = !self.cfg.loopback,
+                    61..=65 if !busy => self.cfg.loopback_balance = BALANCES[(id - 61) as usize],
+                    20..=23 if !busy => self.cfg.sound_choice = (id - 20) as usize,
+                    30 => self.cfg.ui = UiLanguage::Russian,
+                    31 => self.cfg.ui = UiLanguage::English,
+                    10..=13 if !busy => self.cfg.lang = LANGS[(id - 10) as usize].into(),
+                    _ => return,
+                }
+                self.save(hwnd);
+                if ui != self.cfg.ui {
+                    self.tray(hwnd, NIM_MODIFY);
                 }
             }
-            5 => {
-                self.cfg.ducking = !self.cfg.ducking;
-                if !self.cfg.ducking {
-                    self.ducker.shutdown();
-                }
-                self.save(hwnd);
-            }
-            60 => {
-                self.cfg.loopback = !self.cfg.loopback;
-                self.save(hwnd);
-            }
-            61..=65 if !busy => {
-                let balances = [0, 25, 50, 75, 100];
-                self.cfg.loopback_balance = balances[(id - 61) as usize];
-                self.save(hwnd);
-            }
-            20..=23 if !busy => {
-                self.cfg.sound_choice = (id - 20) as usize;
-                self.save(hwnd);
-            }
-            30 | 31 => {
-                self.cfg.ui = if id == 30 {
-                    UiLanguage::Russian
-                } else {
-                    UiLanguage::English
-                };
-                self.save(hwnd);
-                self.tray(hwnd, NIM_MODIFY);
-            }
-            10..=13 if !busy => {
-                self.cfg.lang = ["ru", "uk", "en", "auto"][(id - 10) as usize].into();
-                self.save(hwnd);
-            }
-            _ => {}
         }
     }
 }
 
-unsafe fn append_ui_language_menu(menu: HMENU, ui: UiLanguage) {
-    let submenu = CreatePopupMenu();
-    if submenu.is_null() {
+unsafe fn menu_item(menu: HMENU, id: usize, label: &str, enabled: bool, checked: bool) {
+    let flags = if enabled { MF_STRING } else { MF_GRAYED };
+    let flags = if checked { flags | MF_CHECKED } else { flags };
+    AppendMenuW(menu, flags, id, wide(label).as_ptr());
+}
+unsafe fn submenu(menu: HMENU, label: &str, enabled: bool, fill: impl FnOnce(HMENU)) {
+    let sub = CreatePopupMenu();
+    if sub.is_null() {
         return;
     }
-    AppendMenuW(submenu, MF_STRING, 30, wide("Русский").as_ptr());
-    AppendMenuW(submenu, MF_STRING, 31, wide("English").as_ptr());
-    CheckMenuRadioItem(submenu, 30, 31, ui.choose(30, 31), MF_BYCOMMAND);
-    if AppendMenuW(
-        menu,
-        MF_POPUP,
-        submenu as usize,
-        wide(ui.text().interface_language).as_ptr(),
-    ) == 0
-    {
-        DestroyMenu(submenu);
+    fill(sub);
+    let flags = MF_POPUP | if enabled { 0 } else { MF_GRAYED };
+    if AppendMenuW(menu, flags, sub as usize, wide(label).as_ptr()) == 0 {
+        DestroyMenu(sub);
     }
+}
+unsafe fn append_ui_language_menu(menu: HMENU, ui: UiLanguage) {
+    submenu(menu, ui.text().interface_language, true, |sub| {
+        menu_item(sub, 30, "Русский", true, false);
+        menu_item(sub, 31, "English", true, false);
+        CheckMenuRadioItem(sub, 30, 31, ui.choose(30, 31), MF_BYCOMMAND);
+    });
 }
 unsafe fn modifiers_down() -> bool {
     [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
@@ -1106,134 +1171,104 @@ unsafe fn paste() -> bool {
     ];
     SendInput(a.len() as u32, a.as_ptr(), size_of::<INPUT>() as i32) == a.len() as u32
 }
-unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code == 0 {
-        let k = &*(l as *const KBDLLHOOKSTRUCT);
-        let down = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
-        let up = w == WM_KEYUP as usize || w == WM_SYSKEYUP as usize;
-        if (k.flags & LLKHF_INJECTED) == 0 && (down || up) {
-            let vk = k.vkCode;
-            let hwnd = WINDOW.load(Relaxed) as HWND;
-            if !hwnd.is_null() {
-                if EAT_UP.load(Relaxed) == vk {
-                    if up {
-                        EAT_UP.store(0, Relaxed);
-                    }
-                    return 1;
-                }
-                let mod_key = MOD_KEY.load(Relaxed);
-                if mod_key != 0 && down && vk != mod_key {
-                    if MOD_PHASE.swap(MOD_CHORD, Relaxed) == MOD_RECORD {
-                        PostMessageW(hwnd, MOD_CANCEL, 0, 0);
-                    }
-                }
-                if pass_through_modifier(vk)
-                    && (mod_key == vk || LEARN.load(Relaxed) || vk == KEY.load(Relaxed))
-                {
-                    if down && mod_key == 0 && !modifiers_down() {
-                        let phase = if LEARN.load(Relaxed) {
-                            MOD_LEARN
-                        } else {
-                            MOD_RECORD
-                        };
-                        MOD_KEY.store(vk, Relaxed);
-                        MOD_PHASE.store(phase, Relaxed);
-                        if phase == MOD_RECORD {
-                            PostMessageW(hwnd, MOD_DOWN, 0, GetForegroundWindow() as isize);
-                        }
-                    } else if up && mod_key == vk {
-                        let phase = MOD_PHASE.swap(0, Relaxed);
-                        MOD_KEY.store(0, Relaxed);
-                        if phase == MOD_RECORD {
-                            PostMessageW(hwnd, MOD_UP, 0, 0);
-                        }
-                        if phase == MOD_LEARN && LEARN.swap(false, Relaxed) {
-                            PostMessageW(hwnd, BIND, vk as usize, 0);
-                        }
-                    }
-                    // Give the OS the original modifier events; never synthesize Alt+Tab.
-                    return CallNextHookEx(null_mut(), code, w, l);
-                }
-                if LEARN.load(Relaxed) {
-                    if down && !modifiers_down() && (valid_key(vk) || vk == VK_ESCAPE as u32) {
-                        LEARN.store(false, Relaxed);
-                        EAT_UP.store(vk, Relaxed);
-                        PostMessageW(hwnd, BIND, vk as usize, 0);
-                        return 1;
-                    }
-                    // Leave invalid keys and modified combinations to Windows.
-                    return CallNextHookEx(null_mut(), code, w, l);
-                }
-                if PASSED_KEY.load(Relaxed) == vk {
-                    if up {
-                        PASSED_KEY.store(0, Relaxed);
-                    }
-                    return CallNextHookEx(null_mut(), code, w, l);
-                }
-                if vk == KEY.load(Relaxed) {
-                    if down {
-                        if HELD.load(Relaxed) {
-                            return 1;
-                        } // autorepeat of a captured press
-                        if !modifiers_down() {
-                            HELD.store(true, Relaxed);
-                            PostMessageW(hwnd, KEY_DOWN, 0, GetForegroundWindow() as isize);
-                            return 1;
-                        }
-                        PASSED_KEY.store(vk, Relaxed);
-                    } else if up && HELD.swap(false, Relaxed) {
-                        PostMessageW(hwnd, KEY_UP, 0, 0);
-                        return 1;
-                    }
-                }
+unsafe fn shortcut(hwnd: HWND, vk: u32, down: bool, mouse: bool) -> bool {
+    let key = KEY.load(Relaxed);
+    if down && (mouse || vk != key) {
+        INPUT_SERIAL.fetch_add(1, Relaxed);
+    }
+    if EAT_UP.load(Relaxed) == vk {
+        if !down {
+            EAT_UP.store(0, Relaxed);
+        }
+        return true;
+    }
+    let modifier = MOD_KEY.load(Relaxed);
+    if down && modifier != 0 && modifier != vk && MOD_PHASE.swap(MOD_CHORD, Relaxed) == MOD_RECORD {
+        PostMessageW(hwnd, MOD_CANCEL, 0, 0);
+    }
+    let learning = LEARN.load(Relaxed);
+    if pass_through_modifier(vk) && (modifier == vk || learning || vk == key) {
+        if down && modifier == 0 && !modifiers_down() {
+            MOD_KEY.store(vk, Relaxed);
+            MOD_PHASE.store(if learning { MOD_LEARN } else { MOD_RECORD }, Relaxed);
+            if !learning {
+                PostMessageW(hwnd, MOD_DOWN, 0, GetForegroundWindow() as isize);
             }
+        } else if !down && modifier == vk {
+            MOD_KEY.store(0, Relaxed);
+            match MOD_PHASE.swap(0, Relaxed) {
+                MOD_RECORD => {
+                    PostMessageW(hwnd, MOD_UP, 0, 0);
+                }
+                MOD_LEARN if LEARN.swap(false, Relaxed) => {
+                    PostMessageW(hwnd, BIND, vk as usize, 0);
+                }
+                _ => {}
+            }
+        }
+        return false; // Always let Windows handle the original modifier event.
+    }
+    if learning {
+        if !down || (!valid_key(vk) && vk != VK_ESCAPE as u32) || modifiers_down() {
+            return false;
+        }
+        LEARN.store(false, Relaxed);
+        EAT_UP.store(vk, Relaxed);
+        PostMessageW(hwnd, BIND, vk as usize, 0);
+        return true;
+    }
+    if PASSED_KEY.load(Relaxed) == vk {
+        if !down {
+            PASSED_KEY.store(0, Relaxed);
+        }
+        return false;
+    }
+    if vk != key {
+        return false;
+    }
+    if !down {
+        if !HELD.swap(false, Relaxed) {
+            return false;
+        }
+        PostMessageW(hwnd, KEY_UP, 0, 0);
+    } else if !HELD.load(Relaxed) {
+        if modifiers_down() {
+            if !mouse {
+                PASSED_KEY.store(vk, Relaxed);
+            }
+            return false;
+        }
+        HELD.store(true, Relaxed);
+        PostMessageW(hwnd, KEY_DOWN, 0, GetForegroundWindow() as isize);
+    }
+    true
+}
+unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let hwnd = WINDOW.load(Relaxed) as HWND;
+    if code == 0 && !hwnd.is_null() {
+        let k = &*(l as *const KBDLLHOOKSTRUCT);
+        let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if k.flags & LLKHF_INJECTED == 0
+            && (down || matches!(w as u32, WM_KEYUP | WM_SYSKEYUP))
+            && shortcut(hwnd, k.vkCode, down, false)
+        {
+            return 1;
         }
     }
     CallNextHookEx(null_mut(), code, w, l)
 }
 unsafe extern "system" fn mouse_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
-    if code == 0 {
+    let hwnd = WINDOW.load(Relaxed) as HWND;
+    if code == 0 && !hwnd.is_null() {
         let item = &*(l as *const MSLLHOOKSTRUCT);
         if item.flags & LLMHF_INJECTED == 0 {
-            let hwnd = WINDOW.load(Relaxed) as HWND;
-            if !hwnd.is_null() {
-                let msg = w as u32;
-                if MOD_KEY.load(Relaxed) != 0
-                    && matches!(
-                        msg,
-                        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                    )
-                {
-                    if MOD_PHASE.swap(MOD_CHORD, Relaxed) == MOD_RECORD {
-                        PostMessageW(hwnd, MOD_CANCEL, 0, 0);
-                    }
-                }
-                if let Some((vk, down)) = mouse_press(msg, item.mouseData) {
-                    if EAT_UP.load(Relaxed) == vk {
-                        if !down {
-                            EAT_UP.store(0, Relaxed);
-                        }
-                        return 1;
-                    }
-                    if LEARN.load(Relaxed) {
-                        if down && !modifiers_down() {
-                            LEARN.store(false, Relaxed);
-                            EAT_UP.store(vk, Relaxed);
-                            PostMessageW(hwnd, BIND, vk as usize, 0);
-                            return 1;
-                        }
-                    } else if vk == KEY.load(Relaxed) {
-                        if down && !modifiers_down() {
-                            if !HELD.swap(true, Relaxed) {
-                                PostMessageW(hwnd, KEY_DOWN, 0, GetForegroundWindow() as isize);
-                            }
-                            return 1;
-                        } else if !down && HELD.swap(false, Relaxed) {
-                            PostMessageW(hwnd, KEY_UP, 0, 0);
-                            return 1;
-                        }
-                    }
-                }
+            let press = match w as u32 {
+                WM_LBUTTONDOWN => Some((VK_LBUTTON.into(), true)),
+                WM_RBUTTONDOWN => Some((VK_RBUTTON.into(), true)),
+                msg => mouse_press(msg, item.mouseData),
+            };
+            if press.is_some_and(|(vk, down)| shortcut(hwnd, vk, down, true)) {
+                return 1;
             }
         }
     }
@@ -1252,26 +1287,29 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             return false;
         };
         match msg {
+            WM_CLOSE if a.workspace.is_some() => a.close_workspace(hwnd),
+            workspace::ACTION => a.workspace_action(hwnd, w, l as HWND),
             WM_CLOSE if a.meeting.is_some() => {
                 a.exit_after_meeting = true;
                 a.stop_meeting(hwnd);
             }
             TRAY if l == WM_LBUTTONUP as isize || l == WM_RBUTTONUP as isize => a.menu(hwnd),
-            KEY_DOWN => a.begin(hwnd, l as HWND),
-            KEY_UP => a.end(hwnd, false),
+            panels::ACTION => a.panel_action(hwnd, w as i32, l as HWND),
+            KEY_DOWN => a.begin(hwnd, l as HWND, false),
+            KEY_UP | MOD_UP if !a.active.as_ref().is_some_and(|r| r.manual) => {
+                a.mod_pending = None;
+                a.end(hwnd, false);
+            }
             MOD_DOWN => {
                 a.mod_pending = Some((
                     Instant::now() + Duration::from_millis(MOD_DELAY_MS),
                     l as HWND,
                 ))
             }
-            MOD_UP => {
-                a.mod_pending = None;
-                a.end(hwnd, false);
-            }
-            MOD_CANCEL => a.cancel_modifier(hwnd),
+            MOD_CANCEL if !a.active.as_ref().is_some_and(|r| r.manual) => a.cancel_recording(hwnd),
             BIND => a.bind(hwnd, w as u32),
             WM_TIMER if w == TICK => a.tick(hwnd),
+            WORKER_READY => a.drain_replies(hwnd),
             WM_TIMER if w == PASTE_TICK => a.try_paste(hwnd),
             m if m != 0 && m == TASKBAR.load(Relaxed) => {
                 a.tray(hwnd, NIM_ADD);
@@ -1331,6 +1369,7 @@ unsafe fn run_window(ui: UiLanguage) -> Result<(), String> {
     if hwnd.is_null() {
         return Err(ui.text().window_error.into());
     }
+    let overlay = overlay::Overlay::create(hwnd)?;
     WINDOW.store(hwnd as isize, Relaxed);
     TASKBAR.store(
         RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
@@ -1365,7 +1404,7 @@ unsafe fn run_window(ui: UiLanguage) -> Result<(), String> {
         DestroyWindow(hwnd);
         return Err(ui.text().hook_error.into());
     };
-    let mut app = App::new();
+    let mut app = App::new(overlay, config_path());
     let icon = app.tray(hwnd, NIM_ADD);
     if !icon {
         PostThreadMessageW(key_tid, WM_QUIT, 0, 0);
@@ -1374,10 +1413,24 @@ unsafe fn run_window(ui: UiLanguage) -> Result<(), String> {
         return Err(ui.text().tray_error.into());
     }
     app.init_autostart(hwnd);
+    if !app.cfg.setup_seen {
+        app.open_panel(hwnd, Page::Setup);
+    }
     STATE.with(|s| *s.borrow_mut() = Some(app));
     SetTimer(hwnd, TICK, 100, None);
     let mut m: MSG = zeroed();
     while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+        let dialog = STATE.with(|s| {
+            s.borrow().as_ref().and_then(|app| {
+                app.panel
+                    .as_ref()
+                    .map(|p| p.hwnd)
+                    .or_else(|| app.workspace.as_ref().map(|p| p.hwnd))
+            })
+        });
+        if dialog.is_some_and(|h| IsDialogMessageW(h, &m) != 0) {
+            continue;
+        }
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
@@ -1404,7 +1457,7 @@ fn main() {
         let input = PathBuf::from(&args[2]);
         let output = PathBuf::from(&args[3]);
         let lang = args[4].to_string_lossy();
-        if !matches!(lang.as_ref(), "ru" | "uk" | "en" | "auto") {
+        if !LANGS.contains(&lang.as_ref()) {
             std::process::exit(2);
         }
         let start = Instant::now();
@@ -1510,7 +1563,10 @@ mod tests {
     fn interface_language_is_independent_and_persists() {
         assert_eq!(Config::parse("language=en").ui, UiLanguage::Russian);
         assert_eq!(Config::parse("ui_language=uk").ui, UiLanguage::Russian);
-        let cfg = Config::parse("language=uk\nui_language=en\nhotkey_vk=119\nducking=false");
+        let cfg = Config::parse("language=uk\nui_language=en\nhotkey_vk=119\nducking=false\nmicrophone=USB Headset\nlearning=true\nsetup_seen=true");
+        assert_eq!(cfg.microphone, "USB Headset");
+        assert!(cfg.learning && cfg.setup_seen);
+        assert!(!Config::parse("language=en").learning);
         assert_eq!(cfg.ui, UiLanguage::English);
         assert_eq!(cfg.lang, "uk");
         let path = std::env::temp_dir().join(format!("tinyasr-ui-test-{}.ini", std::process::id()));
@@ -1592,6 +1648,7 @@ mod tests {
                 ducking: true,
                 loopback: false,
                 loopback_balance: 50,
+                ..Config::default()
             }
         );
         assert_eq!(

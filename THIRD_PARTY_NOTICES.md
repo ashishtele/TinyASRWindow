@@ -6,7 +6,7 @@ This repository is an independent Windows dictation utility. Its code is GPL-3.0
 
 ## Embedded models / Встроенные модели
 
-- **tinyasr en/ru/uk**: [upstream model at `fcb04d3b46fde69a6f73461a75567f94d613f0f9`](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/en-ru-uk.tzf.gz), GPL-3.0-or-later. See the [upstream README](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/README.md), [model checkpoints and training information](https://huggingface.co/TelegramMessenger/TinyASR), and [YODAS v3 dataset attribution](https://huggingface.co/datasets/espnet/yodas3). The bundled model file is unchanged.
+- **tinyasr en/ru/uk**: [upstream model at `fcb04d3b46fde69a6f73461a75567f94d613f0f9`](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/en-ru-uk.tzf.gz), GPL-3.0-or-later. See the [upstream README](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/README.md), [model checkpoints and training information](https://huggingface.co/TelegramMessenger/TinyASR), and [YODAS v3 dataset attribution](https://huggingface.co/datasets/espnet/yodas3). The build losslessly repacks the model into four independent gzip streams; the decoded weights are unchanged.
 - **Silero VAD**: [unchanged copy bundled upstream](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/silero_vad.onnx.gz), [MIT license](licenses/SILERO-MIT.txt).
 - [File versions and SHA-256 / Версии и контрольные суммы](models/SOURCES.txt).
 
@@ -24,7 +24,6 @@ Versions are pinned in [Cargo.lock](Cargo.lock). This list covers the Windows x6
 
 | Component | License as declared | Source |
 | --- | --- | --- |
-| adler2 2.0.1 | 0BSD OR MIT OR Apache-2.0 | [crate](https://crates.io/crates/adler2/2.0.1) · [LICENSE-0BSD](licenses/adler2-2.0.1/LICENSE-0BSD), [LICENSE-APACHE](licenses/adler2-2.0.1/LICENSE-APACHE), [LICENSE-MIT](licenses/adler2-2.0.1/LICENSE-MIT) |
 | cc 1.14.0 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/cc/1.14.0) · [LICENSE-APACHE](licenses/cc-1.14.0/LICENSE-APACHE), [LICENSE-MIT](licenses/cc-1.14.0/LICENSE-MIT) |
 | cfg-if 1.0.5 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/cfg-if/1.0.5) · [LICENSE-APACHE](licenses/cfg-if-1.0.5/LICENSE-APACHE), [LICENSE-MIT](licenses/cfg-if-1.0.5/LICENSE-MIT) |
 | cpal 0.16.0 | Apache-2.0 | [crate](https://crates.io/crates/cpal/0.16.0) · [LICENSE](licenses/cpal-0.16.0/LICENSE) |
@@ -33,13 +32,12 @@ Versions are pinned in [Cargo.lock](Cargo.lock). This list covers the Windows x6
 | embed-resource 3.0.12 | MIT | [crate](https://crates.io/crates/embed-resource/3.0.12) · [LICENSE](licenses/embed-resource-3.0.12/LICENSE) |
 | equivalent 1.0.3 | Apache-2.0 OR MIT | [crate](https://crates.io/crates/equivalent/1.0.3) · [LICENSE-APACHE](licenses/equivalent-1.0.3/LICENSE-APACHE), [LICENSE-MIT](licenses/equivalent-1.0.3/LICENSE-MIT) |
 | find-msvc-tools 0.1.18 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/find-msvc-tools/0.1.18) · [LICENSE-APACHE](licenses/find-msvc-tools-0.1.18/LICENSE-APACHE), [LICENSE-MIT](licenses/find-msvc-tools-0.1.18/LICENSE-MIT) |
-| flate2 1.1.11 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/flate2/1.1.11) · [LICENSE-APACHE](licenses/flate2-1.1.11/LICENSE-APACHE), [LICENSE-MIT](licenses/flate2-1.1.11/LICENSE-MIT) |
+| flate2 1.2.0 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/flate2/1.2.0) · [LICENSE-APACHE](licenses/flate2-1.1.11/LICENSE-APACHE), [LICENSE-MIT](licenses/flate2-1.1.11/LICENSE-MIT) |
 | hashbrown 0.17.2 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/hashbrown/0.17.2) · [LICENSE-APACHE](licenses/hashbrown-0.17.2/LICENSE-APACHE), [LICENSE-MIT](licenses/hashbrown-0.17.2/LICENSE-MIT) |
 | hound 3.5.1 | Apache-2.0 | [crate](https://crates.io/crates/hound/3.5.1) · [license](licenses/hound-3.5.1/license) |
 | indexmap 2.15.0 | Apache-2.0 OR MIT | [crate](https://crates.io/crates/indexmap/2.15.0) · [LICENSE-APACHE](licenses/indexmap-2.15.0/LICENSE-APACHE), [LICENSE-MIT](licenses/indexmap-2.15.0/LICENSE-MIT) |
 | libc 0.2.191 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/libc/0.2.191) · [LICENSE-APACHE](licenses/libc-0.2.191/LICENSE-APACHE), [LICENSE-MIT](licenses/libc-0.2.191/LICENSE-MIT) |
 | memchr 2.8.4 | Unlicense OR MIT | [crate](https://crates.io/crates/memchr/2.8.4) · [COPYING](licenses/memchr-2.8.4/COPYING), [LICENSE-MIT](licenses/memchr-2.8.4/LICENSE-MIT), [UNLICENSE](licenses/memchr-2.8.4/UNLICENSE) |
-| miniz_oxide 0.9.1 | MIT OR Zlib OR Apache-2.0 | [crate](https://crates.io/crates/miniz_oxide/0.9.1) · [LICENSE](licenses/miniz_oxide-0.9.1/LICENSE), [LICENSE-APACHE.md](licenses/miniz_oxide-0.9.1/LICENSE-APACHE.md), [LICENSE-MIT.md](licenses/miniz_oxide-0.9.1/LICENSE-MIT.md), [LICENSE-ZLIB.md](licenses/miniz_oxide-0.9.1/LICENSE-ZLIB.md) |
 | proc-macro2 1.0.107 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/proc-macro2/1.0.107) · [LICENSE-APACHE](licenses/proc-macro2-1.0.107/LICENSE-APACHE), [LICENSE-MIT](licenses/proc-macro2-1.0.107/LICENSE-MIT) |
 | quote 1.0.47 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/quote/1.0.47) · [LICENSE-APACHE](licenses/quote-1.0.47/LICENSE-APACHE), [LICENSE-MIT](licenses/quote-1.0.47/LICENSE-MIT) |
 | rustc_version 0.4.1 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/rustc_version/0.4.1) · [LICENSE-APACHE](licenses/rustc_version-0.4.1/LICENSE-APACHE), [LICENSE-MIT](licenses/rustc_version-0.4.1/LICENSE-MIT) |
@@ -47,7 +45,6 @@ Versions are pinned in [Cargo.lock](Cargo.lock). This list covers the Windows x6
 | serde_core 1.0.230 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/serde_core/1.0.230) · [LICENSE-APACHE](licenses/serde_core-1.0.230/LICENSE-APACHE), [LICENSE-MIT](licenses/serde_core-1.0.230/LICENSE-MIT) |
 | serde_spanned 1.1.3 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/serde_spanned/1.1.3) · [LICENSE-APACHE](licenses/serde_spanned-1.1.3/LICENSE-APACHE), [LICENSE-MIT](licenses/serde_spanned-1.1.3/LICENSE-MIT) |
 | shlex 2.0.1 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/shlex/2.0.1) · [LICENSE-APACHE](licenses/shlex-2.0.1/LICENSE-APACHE), [LICENSE-MIT](licenses/shlex-2.0.1/LICENSE-MIT) |
-| simd-adler32 0.3.10 | MIT | [crate](https://crates.io/crates/simd-adler32/0.3.10) · [LICENSE.md](licenses/simd-adler32-0.3.10/LICENSE.md) |
 | syn 2.0.119 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/syn/2.0.119) · [LICENSE-APACHE](licenses/syn-2.0.119/LICENSE-APACHE), [LICENSE-MIT](licenses/syn-2.0.119/LICENSE-MIT) |
 | tinyasr 0.1.0 | GPL-3.0-or-later | [crate](https://crates.io/crates/tinyasr/0.1.0) · [LICENSE](licenses/tinyasr-0.1.0/LICENSE) |
 | toml 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | [crate](https://crates.io/crates/toml/1.2.3+spec-1.1.0) · [LICENSE-APACHE](licenses/toml-1.2.3+spec-1.1.0/LICENSE-APACHE), [LICENSE-MIT](licenses/toml-1.2.3+spec-1.1.0/LICENSE-MIT) |
