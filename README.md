@@ -6,7 +6,9 @@ Transcribe meetings and dictate into any app on Windows x64. Speech recognition 
 
 ## Get started
 
-Run `TinyASR.exe` from your [local build](#build-from-source). Right-click the TinyASR icon in the system tray (check hidden icons) to choose **Recognition language**. You can also disable **Start with Windows**, which is enabled on first launch.
+[Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/raw/refs/heads/main/release/TinyASR.exe) or [build from source](#build-from-source). No installer is needed.
+
+Run `TinyASR.exe`, then right-click its system tray icon (check hidden icons) to choose **Recognition language**. You can also disable **Start with Windows**, which is enabled on first launch.
 
 ## Transcribe a Teams meeting
 
@@ -33,8 +35,8 @@ Install [stable Rust](https://rustup.rs/) for Windows x64 and [Visual Studio Bui
 From the repository root:
 
 ```powershell
-cargo test --release
-cargo build --release
+cargo test --release --locked
+cargo build --release --locked
 ```
 
 The portable executable is `target\release\TinyASR.exe`. Only this file is needed to run the app.

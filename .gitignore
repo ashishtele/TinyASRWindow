@@ -1,11 +1,13 @@
 # Build artifacts
 target/
 *.exe
+!/release/TinyASR.exe
 *.pdb
 *.dll
 
 # Cargo
 Cargo.lock
+!/Cargo.lock
 
 # IDE
 .vscode/
