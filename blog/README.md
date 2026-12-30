@@ -1,12 +1,18 @@
 # The two rows that broke my perfect transcription demo
 
+*Speech models are getting good enough to run on a laptop. What does it take to turn one into a tool you'd trust with a sensitive conversation?*
+
 I got a perfect score on a little experiment with an offline speech recognizer. Then I swapped two rows in a CSV file and lost a third of my points.
 
 I didn't retrain the model. I didn't change the audio. In fact, by the time I got around to swapping the rows, the speech recognizer wasn't even running.
 
 Here's what happened.
 
-I was working on [TinyASR for Windows](https://github.com/ashishtele/TinyASRWindow), a little offline transcription app. I wanted to see how useful it could be to a pharmaceutical representative coming out of a conversation with a healthcare professional. So I made up a physician, a product and a very boring sentence:
+One thing I find easy to miss about the pace of progress in speech recognition is how much the models are shrinking. Take [tinyasr](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/README.md). Its developers squeezed a streaming recognizer for English, Russian and Ukrainian into a 31.9 MiB download, in part by representing model weights with just four bits each. I can put it inside a Windows executable and run it on a laptop CPU.
+
+That changes what I get to build. I can bring the model to a sensitive conversation instead of sending the conversation to a model. It also leaves me responsible for everything that happens on either side of that model.
+
+I was working on [TinyASR for Windows](https://github.com/ashishtele/TinyASRWindow), an app built around that recognizer. I wanted to see how useful it could be to a pharmaceutical representative coming out of a conversation with a healthcare professional. So I made up a physician, a product and a very boring sentence:
 
 > Hello Doctor Mira Lendell. We discussed Velunexa at our last meeting.
 
@@ -43,7 +49,21 @@ In four recordings, the two physicians had tied. With no shortlist to break the 
 
 Here's the part I find interesting: the intended answer was still *somewhere in the list* all 12 times. If I'd written an autocorrect feature, the order of a spreadsheet would have decided which physician was in the meeting. In the actual review screen, neither name is preselected when there are multiple candidates.
 
-The difference between those two products is a few lines of UI code and a very different idea of what a score means.
+The recognizer had made a spelling error. A few lines of UI code would have turned it into a claim about who attended the meeting.
+
+## What if the next model is ten times better?
+
+Here's a little thought experiment. These are made-up numbers, not TinyASR benchmarks.
+
+Suppose a speech model gets 100 names wrong out of 1,000. I write a checker that flags 90% of the mistakes. It also bothers me about 1% of the names the model got right.
+
+That's 90 useful warnings and 9 false alarms. I'd pay attention to that checker.
+
+Now somebody ships a much better model. It gets only 10 names wrong out of 1,000. I drop it into the app and leave my checker alone.
+
+I now get 9 useful warnings and about 10 false alarms. **The transcript got better, and most of my warnings are now wrong.**
+
+I'd love to have that problem. But I'd want to discover it before asking a thousand people to click through those warnings. Every time I upgrade the model, I need to rerun the experiment on the whole product. Maybe I should tighten the matching rules. Maybe I can delete half of them.
 
 ## What the matcher actually does
 
@@ -98,6 +118,8 @@ Suppose a physician asks a question, mentions a particular patient in passing, a
 
 In **Private HCP conversation**, TinyASR holds the working transcript in memory. It doesn't write a recording. You can review names, edit lines, redact them, and pick which excerpts belong in a report. You can save the report without saving the full transcript. You can also close the conversation and keep neither.
 
+Here's a small detail I care about. Suppose I preview a report, go back, and remove a patient's name. Which version does the Save button write? The [export code](https://github.com/ashishtele/TinyASRWindow/blob/v0.2.0/src/conversation.rs) rebuilds the report from the current review and compares it with the preview. If they differ, it refuses to write the file. I want that check to work even if the speech model gets every word right.
+
 That last option has a cost. If the app closes unexpectedly, there's no private autosave to rescue you. And because live audio isn't retained, a timestamp points to a line in the transcript, not a recording you can replay. If a name matters and you're unsure, the best time to ask for the spelling is while the other person is still there.
 
 This is also why I'd distinguish *local* from *private*. The ordinary **Start meeting** command runs locally too, but saves text as people speak. In private mode, anything you explicitly export is still a plain-text file. Endpoint security, backups, access controls and retention policies still matter.
@@ -146,7 +168,13 @@ For the next experiment, I'd ask volunteers to record mock conversations with fi
 
 I'd measure how many important errors survive review, how many correct words people change into wrong ones, and how long it takes to produce a usable note. I'd count false alarms per minute, too. A tool that asks you to verify every other sentence eventually teaches you to click through it.
 
-And yes, I'd shuffle the CSV.
+I keep coming back to a question: **If tomorrow's model transcribed every word perfectly, which parts of this app would I throw away?**
+
+I'd happily delete the code that tries to turn `Valunigza` back into `Velunexa`. I'd keep the code that stops capture when Teams exits. I'd keep the choice to save one sentence and discard the rest. And I'd keep the check that the file I'm about to write is the one you just approved.
+
+That's how I'd like this project to age. Less code compensating for what a model gets wrong, and very explicit rules about what the computer is allowed to do when it gets things right.
+
+In the meantime, I'm shuffling the CSV.
 
 ---
 
