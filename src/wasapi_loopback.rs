@@ -2,14 +2,13 @@ use std::{
     ptr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{channel, Receiver},
+        mpsc::channel,
         Arc, Mutex,
     },
     time::Duration,
 };
 
 use windows::Win32::{
-    Foundation::*,
     Media::Audio::*,
     System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -91,10 +90,7 @@ impl WasapiLoopback {
     }
 
     pub fn take_data(&self) -> Vec<f32> {
-        self.data
-            .lock()
-            .map(|mut b| b.drain(..).collect())
-            .unwrap_or_default()
+        std::mem::take(&mut *self.data.lock().unwrap())
     }
 
     pub fn check_error(&self) -> Option<String> {
@@ -154,7 +150,8 @@ fn capture_thread(
                 CoTaskMemFree(Some(format_ptr.cast()));
                 return Err(format!(
                     "Unsupported system audio format: tag={}, bits={}",
-                    format.wFormatTag, format.wBitsPerSample
+                    { format.wFormatTag },
+                    { format.wBitsPerSample }
                 ));
             }
         };
@@ -220,14 +217,21 @@ fn capture_thread(
                 break;
             }
 
-            if frames_read > 0 && !data_ptr.is_null() {
-                let converted = convert_audio_to_mono(
-                    data_ptr,
-                    frames_read as usize,
-                    channels,
-                    capture_format,
-                    gain,
-                );
+            if frames_read > 0 {
+                let converted = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                    vec![0.0; frames_read as usize]
+                } else if !data_ptr.is_null() {
+                    convert_audio_to_mono(
+                        data_ptr,
+                        frames_read as usize,
+                        channels,
+                        capture_format,
+                        gain,
+                    )
+                } else {
+                    let _ = capture_client.ReleaseBuffer(frames_read);
+                    return Err("Missing system audio buffer".into());
+                };
                 let resampled = if source_rate != SAMPLE_RATE {
                     resample_linear(&converted, source_rate, SAMPLE_RATE)
                 } else {
@@ -237,7 +241,9 @@ fn capture_thread(
                     buf.extend_from_slice(&resampled);
                 }
             }
-            let _ = capture_client.ReleaseBuffer(frames_read);
+            capture_client
+                .ReleaseBuffer(frames_read)
+                .map_err(|e| format!("ReleaseBuffer failed: {e}"))?;
         }
 
         let _ = client.Stop();

@@ -2,6 +2,7 @@
 #![allow(non_snake_case)]
 mod autostart;
 mod ducking;
+mod meeting;
 mod speech;
 mod ui;
 mod wasapi_loopback;
@@ -23,10 +24,12 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::*,
+    Globalization::GetUserDefaultUILanguage,
     System::{
         DataExchange::*,
         LibraryLoader::GetModuleHandleW,
         Memory::*,
+        SystemServices::LANG_ENGLISH,
         Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId},
     },
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
@@ -347,15 +350,25 @@ impl Target {
     }
 }
 
-struct Job {
-    pcm: Vec<f32>,
-    rate: u32,
-    lang: String,
+enum Job {
+    Dictation {
+        pcm: Vec<f32>,
+        rate: u32,
+        lang: String,
+    },
+    Meeting {
+        with_mic: bool,
+        lang: String,
+        ui: UiLanguage,
+        stop: mpsc::Receiver<()>,
+    },
 }
 enum Reply {
     Ready,
     Error,
     Text(String),
+    MeetingStarted(bool),
+    MeetingDone(Result<Option<PathBuf>, String>),
 }
 struct Active {
     audio: speech::Recording,
@@ -374,6 +387,8 @@ struct App {
     ready: bool,
     engine_failed: bool,
     active: Option<Active>,
+    meeting: Option<mpsc::Sender<()>>,
+    exit_after_meeting: bool,
     processing: bool,
     destination: Option<Target>,
     pending: Option<Pending>,
@@ -386,11 +401,15 @@ struct App {
 impl App {
     fn new() -> Self {
         let path = config_path();
-        let cfg = fs::read_to_string(&path)
+        let mut cfg = fs::read_to_string(&path)
             .map(|t| Config::parse(&t))
             .unwrap_or_default();
-        if !path.exists() {
-            let _ = cfg.save(&path);
+        // The low 10 bits of a Windows LANGID identify the primary language.
+        if !path.exists()
+            && u32::from(unsafe { GetUserDefaultUILanguage() }) & 0x3ff == LANG_ENGLISH
+        {
+            cfg.lang = "en".into();
+            cfg.ui = UiLanguage::English;
         }
         KEY.store(cfg.key, Relaxed);
         let (jobs, rx) = mpsc::sync_channel::<Job>(1);
@@ -407,8 +426,20 @@ impl App {
                 return;
             }
             while let Ok(job) = rx.recv() {
-                let result = speech::recognize(&m, &job.pcm, job.rate, &job.lang);
-                if sender.send(Reply::Text(result)).is_err() {
+                let reply = match job {
+                    Job::Dictation { pcm, rate, lang } => {
+                        Reply::Text(speech::recognize(&m, &pcm, rate, &lang))
+                    }
+                    Job::Meeting {
+                        with_mic,
+                        lang,
+                        ui,
+                        stop,
+                    } => Reply::MeetingDone(meeting::run(&m, &lang, with_mic, ui, stop, || {
+                        let _ = sender.send(Reply::MeetingStarted(with_mic));
+                    })),
+                };
+                if sender.send(reply).is_err() {
                     break;
                 }
             }
@@ -420,6 +451,8 @@ impl App {
             ready: false,
             engine_failed: false,
             active: None,
+            meeting: None,
+            exit_after_meeting: false,
             processing: false,
             destination: None,
             pending: None,
@@ -440,6 +473,8 @@ impl App {
         let t = self.cfg.ui.text();
         let (ico, state) = if self.engine_failed {
             (IDI_ERROR, t.model_error)
+        } else if self.meeting.is_some() && !self.processing {
+            (IDI_WARNING, t.meeting_active)
         } else if self.active.is_some() {
             (IDI_WARNING, t.recording)
         } else if self.processing || !self.ready {
@@ -456,13 +491,15 @@ impl App {
         } else {
             LoadIconW(null_mut(), ico)
         };
-        into_wide(
-            &mut data.szTip,
-            &format!(
+        let tip = if self.meeting.is_some() {
+            format!("TinyASR · {state}")
+        } else {
+            format!(
                 "TinyASR · {state} · {}",
                 key_name(self.cfg.key, self.cfg.ui)
-            ),
-        );
+            )
+        };
+        into_wide(&mut data.szTip, &tip);
         Shell_NotifyIconW(action, &data) != 0
     }
     unsafe fn note(&self, hwnd: HWND, message: &str) {
@@ -483,6 +520,7 @@ impl App {
     }
     unsafe fn begin(&mut self, hwnd: HWND, target: HWND) {
         if self.active.is_some()
+            || self.meeting.is_some()
             || self.processing
             || self.pending.is_some()
             || self.bind_until.is_some()
@@ -536,7 +574,7 @@ impl App {
             self.destination = active.target;
             if self
                 .jobs
-                .try_send(Job {
+                .try_send(Job::Dictation {
                     pcm,
                     rate,
                     lang: self.cfg.lang.clone(),
@@ -550,6 +588,49 @@ impl App {
             }
         }
         self.tray(hwnd, NIM_MODIFY);
+    }
+    unsafe fn start_meeting(&mut self, hwnd: HWND, with_mic: bool) {
+        let (tx, stop) = mpsc::channel();
+        let job = Job::Meeting {
+            with_mic,
+            lang: self.cfg.lang.clone(),
+            ui: self.cfg.ui,
+            stop,
+        };
+        if self.jobs.try_send(job).is_err() {
+            self.note(hwnd, self.cfg.ui.text().recognition_error);
+            return;
+        }
+        self.mod_pending = None;
+        KEY.store(0, Relaxed);
+        self.meeting = Some(tx);
+        self.tray(hwnd, NIM_MODIFY);
+    }
+    unsafe fn stop_meeting(&mut self, hwnd: HWND) {
+        if let Some(stop) = &self.meeting {
+            if !self.processing {
+                // A closed receiver means the worker has already finished.
+                let _ = stop.send(());
+                self.processing = true;
+                self.tray(hwnd, NIM_MODIFY);
+            }
+        }
+    }
+    unsafe fn open_transcripts(&self, hwnd: HWND) {
+        use std::os::windows::ffi::OsStrExt;
+        let t = self.cfg.ui.text();
+        match meeting::folder() {
+            Ok(path) => {
+                let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                if ShellExecuteW(hwnd, null(), path.as_ptr(), null(), null(), SW_SHOWNORMAL)
+                    as isize
+                    <= 32
+                {
+                    self.note(hwnd, t.folder_error);
+                }
+            }
+            Err(e) => self.note(hwnd, &format!("{} {e}", t.folder_error)),
+        }
     }
     unsafe fn cancel_modifier(&mut self, hwnd: HWND) {
         self.mod_pending = None;
@@ -603,6 +684,36 @@ impl App {
                     self.tray(hwnd, NIM_MODIFY);
                     self.note(hwnd, self.cfg.ui.text().model_load_error);
                 }
+                Reply::MeetingStarted(with_mic) => {
+                    if !self.processing {
+                        let t = self.cfg.ui.text();
+                        self.note(
+                            hwnd,
+                            if with_mic {
+                                t.mic_notice
+                            } else {
+                                t.playback_notice
+                            },
+                        );
+                    }
+                }
+                Reply::MeetingDone(result) => {
+                    self.meeting = None;
+                    self.processing = false;
+                    KEY.store(self.cfg.key, Relaxed);
+                    self.tray(hwnd, NIM_MODIFY);
+                    let t = self.cfg.ui.text();
+                    match result {
+                        Ok(Some(path)) => {
+                            self.note(hwnd, &format!("{} {}", t.saved, path.display()))
+                        }
+                        Ok(None) => self.note(hwnd, t.no_speech),
+                        Err(e) => self.note(hwnd, &format!("{} {e}", t.meeting_error)),
+                    }
+                    if self.exit_after_meeting {
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                }
                 Reply::Text(text) => {
                     self.processing = false;
                     let target = self.destination.take();
@@ -631,7 +742,9 @@ impl App {
         }
     }
     unsafe fn try_paste_pending(&mut self, hwnd: HWND) {
-        let Some(p) = self.pending.take() else { return; };
+        let Some(p) = self.pending.take() else {
+            return;
+        };
         let timed_out = Instant::now() >= p.deadline;
         let ready = !timed_out && p.target.is_some_and(|t| t.still()) && !modifiers_down();
         if !ready && !timed_out && p.target.is_some() {
@@ -695,9 +808,14 @@ impl App {
         if menu.is_null() {
             return;
         }
-        let busy = self.active.is_some() || self.processing || self.pending.is_some();
+        let busy = self.active.is_some()
+            || self.processing
+            || self.pending.is_some()
+            || self.meeting.is_some();
         let t = self.cfg.ui.text();
-        let line = if self.active.is_some() {
+        let line = if self.meeting.is_some() && !self.processing {
+            t.meeting_active
+        } else if self.active.is_some() {
             t.recording_menu
         } else if self.processing {
             t.recognizing_menu
@@ -705,6 +823,21 @@ impl App {
             t.idle_menu
         };
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, wide(line).as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        let can_start = !busy && self.ready && self.bind_until.is_none();
+        if self.meeting.is_some() {
+            let flags = if self.processing {
+                MF_GRAYED
+            } else {
+                MF_STRING
+            };
+            AppendMenuW(menu, flags, 72, wide(t.stop_meeting).as_ptr());
+        } else {
+            let flags = if can_start { MF_STRING } else { MF_GRAYED };
+            AppendMenuW(menu, flags, 70, wide(t.meeting_mic).as_ptr());
+            AppendMenuW(menu, flags, 71, wide(t.meeting_playback).as_ptr());
+        }
+        AppendMenuW(menu, MF_STRING, 73, wide(t.open_transcripts).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
             menu,
@@ -798,7 +931,13 @@ impl App {
             {
                 AppendMenuW(
                     loopback,
-                    MF_STRING | if busy { MF_GRAYED } else { 0 } | if self.cfg.loopback_balance == val { MF_CHECKED } else { 0 },
+                    MF_STRING
+                        | if busy { MF_GRAYED } else { 0 }
+                        | if self.cfg.loopback_balance == val {
+                            MF_CHECKED
+                        } else {
+                            0
+                        },
                     61 + i,
                     wide(label).as_ptr(),
                 );
@@ -836,6 +975,9 @@ impl App {
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         match id {
+            70 | 71 if can_start => self.start_meeting(hwnd, id == 70),
+            72 => self.stop_meeting(hwnd),
+            73 => self.open_transcripts(hwnd),
             1 if !busy => {
                 self.bind_until = Some(Instant::now() + Duration::from_secs(15));
                 LEARN.store(true, Relaxed);
@@ -1102,10 +1244,6 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
         PostQuitMessage(0);
         return 0;
     }
-    if msg == WM_CLOSE {
-        DestroyWindow(hwnd);
-        return 0;
-    }
     let handled = STATE.with(|cell| {
         let Ok(mut state) = cell.try_borrow_mut() else {
             return false;
@@ -1114,6 +1252,10 @@ unsafe extern "system" fn wnd(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRE
             return false;
         };
         match msg {
+            WM_CLOSE if a.meeting.is_some() => {
+                a.exit_after_meeting = true;
+                a.stop_meeting(hwnd);
+            }
             TRAY if l == WM_LBUTTONUP as isize || l == WM_RBUTTONUP as isize => a.menu(hwnd),
             KEY_DOWN => a.begin(hwnd, l as HWND),
             KEY_UP => a.end(hwnd, false),
@@ -1448,6 +1590,8 @@ mod tests {
                 sound_choice: 0,
                 autostart_initialized: false,
                 ducking: true,
+                loopback: false,
+                loopback_balance: 50,
             }
         );
         assert_eq!(

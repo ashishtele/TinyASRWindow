@@ -8,11 +8,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant},
 };
 use tinyasr::{Files, Models, Transcription, Word};
 
-pub const RATE: u32 = 16000;
+pub use crate::wasapi_loopback::SAMPLE_RATE as RATE;
 pub const LIMIT_SECONDS: u32 = 60;
 
 pub fn model() -> Result<Models, String> {
@@ -106,16 +105,15 @@ pub fn recognize(m: &Models, audio: &[f32], rate: u32, language: &str) -> String
     }
     let mut padded = pcm;
     padded.resize(padded.len() + (RATE / 5) as usize, 0.0);
-    let lang = if language == "auto" { "ru" } else { language };
-    let mut trans = Transcription::new(m, lang, 4).expect("Failed to create transcription");
-    trans.push(&padded);
-    trans.finish();
-    words_text(trans.flatten())
+    words_text(Transcription::new(m, &padded, &languages(language), 4).flatten())
 }
 
-struct Data {
-    pcm: Vec<f32>,
-    cap: usize,
+pub fn languages(language: &str) -> Vec<&str> {
+    if language == "auto" {
+        vec!["en", "ru", "uk"]
+    } else {
+        vec![language]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,12 +126,10 @@ pub enum Mode {
 pub struct Recording {
     mic_stream: Option<cpal::Stream>,
     loopback: Option<WasapiLoopback>,
-    data: Arc<Mutex<Data>>,
+    data: Arc<Mutex<Vec<f32>>>,
     rate: u32,
-    pub error: Arc<AtomicBool>,
+    error: Arc<AtomicBool>,
     mode: Mode,
-    mic_gain: f32,
-    loop_gain: f32,
 }
 
 impl Recording {
@@ -142,7 +138,10 @@ impl Recording {
         let error = Arc::new(AtomicBool::new(false));
 
         let mic_device = if mode != Mode::LoopbackOnly {
-            Some(host.default_input_device().ok_or("Микрофон не найден")?)
+            Some(
+                host.default_input_device()
+                    .ok_or("No default microphone found")?,
+            )
         } else {
             None
         };
@@ -153,34 +152,16 @@ impl Recording {
             None
         };
 
-        if mic_device.is_none() && loopback.is_none() {
-            return Err("Нет доступных устройств записи".into());
-        }
-
-        let (config, rate) = if let Some(ref dev) = mic_device {
-            let supported = dev.default_input_config().map_err(|e| e.to_string())?;
-            (supported.config(), supported.sample_rate())
-        } else {
-            let cfg = StreamConfig {
-                channels: 1,
-                sample_rate: RATE,
-                buffer_size: cpal::BufferSize::Default,
-            };
-            (cfg, RATE)
-        };
-
-        if rate == 0 || rate > 384000 || config.channels == 0 {
-            return Err("Формат аудио не поддерживается".into());
-        }
-
-        let data = Arc::new(Mutex::new(Data {
-            pcm: Vec::with_capacity(rate as usize * 4),
-            cap: rate as usize * LIMIT_SECONDS as usize,
-        }));
+        let mut rate = RATE;
+        let data = Arc::new(Mutex::new(Vec::new()));
 
         let mic_stream = if let Some(dev) = mic_device {
             let supported = dev.default_input_config().map_err(|e| e.to_string())?;
             let config: StreamConfig = supported.config();
+            rate = config.sample_rate.0;
+            if rate == 0 || rate > 384000 || config.channels == 0 {
+                return Err("Unsupported audio format".into());
+            }
             let stream = match supported.sample_format() {
                 SampleFormat::F32 => stream_mic::<f32>(&dev, config, &data, &error, mic_gain)?,
                 SampleFormat::F64 => stream_mic::<f64>(&dev, config, &data, &error, mic_gain)?,
@@ -190,7 +171,7 @@ impl Recording {
                 SampleFormat::U32 => stream_mic::<u32>(&dev, config, &data, &error, mic_gain)?,
                 SampleFormat::I8 => stream_mic::<i8>(&dev, config, &data, &error, mic_gain)?,
                 SampleFormat::U8 => stream_mic::<u8>(&dev, config, &data, &error, mic_gain)?,
-                _ => return Err("Формат микрофона не поддерживается".into()),
+                _ => return Err("Unsupported microphone format".into()),
             };
             stream.play().map_err(|e| e.to_string())?;
             Some(stream)
@@ -199,12 +180,7 @@ impl Recording {
         };
 
         if let Some(ref mut lb) = loopback {
-            if let Err(e) = lb.start(loop_gain) {
-                error.store(true, Ordering::Relaxed);
-                eprintln!("[DEBUG] Loopback init error: {}", e);
-                return Err(format!("Loopback error: {}", e));
-            }
-            eprintln!("[DEBUG] Loopback started successfully");
+            lb.start(loop_gain)?;
         }
 
         Ok(Self {
@@ -214,46 +190,52 @@ impl Recording {
             rate,
             error,
             mode,
-            mic_gain,
-            loop_gain,
         })
     }
 
-    pub fn finish(mut self) -> (Vec<f32>, u32) {
-        let mut loop_data = Vec::new();
-        if let Some(mut lb) = self.loopback.take() {
+    pub fn stop(&mut self) {
+        if let Some(lb) = &mut self.loopback {
             lb.stop();
-            loop_data = lb.take_data();
         }
         drop(self.mic_stream.take());
+    }
 
-        let mut mic_data = self
-            .data
-            .lock()
-            .map(|mut b| std::mem::take(&mut b.pcm))
+    pub fn drain_tracks(&self) -> (Vec<f32>, Vec<f32>) {
+        let mic = std::mem::take(&mut *self.data.lock().unwrap());
+        let playback = self
+            .loopback
+            .as_ref()
+            .map(WasapiLoopback::take_data)
             .unwrap_or_default();
+        (mic, playback)
+    }
 
-        if self.mode == Mode::MicOnly {
-            return (mic_data, self.rate);
-        }
-        if self.mode == Mode::LoopbackOnly {
-            return (loop_data, SAMPLE_RATE);
-        }
+    pub fn mic_rate(&self) -> u32 {
+        self.rate
+    }
 
-        if self.rate != SAMPLE_RATE {
+    pub fn finish(mut self) -> (Vec<f32>, u32) {
+        self.stop();
+        let (mut mic_data, loop_data) = self.drain_tracks();
+        match self.mode {
+            Mode::MicOnly => return (mic_data, self.rate),
+            Mode::LoopbackOnly => return (loop_data, RATE),
+            Mode::Mixed => {}
+        }
+        if self.rate != RATE {
             mic_data = resample(&mic_data, self.rate);
         }
         if !loop_data.is_empty() {
             mix_buffers(&mut mic_data, &loop_data);
         }
-        (mic_data, SAMPLE_RATE)
+        (mic_data, RATE)
     }
 
     pub fn failed(&self) -> bool {
         self.error.load(Ordering::Relaxed)
     }
-    pub fn mode(&self) -> Mode {
-        self.mode
+    pub fn loopback_error(&self) -> Option<String> {
+        self.loopback.as_ref().and_then(WasapiLoopback::check_error)
     }
 }
 
@@ -269,7 +251,7 @@ fn mix_buffers(mic: &mut Vec<f32>, loopback: &[f32]) {
 fn stream_mic<T: SizedSample>(
     device: &cpal::Device,
     config: StreamConfig,
-    data: &Arc<Mutex<Data>>,
+    data: &Arc<Mutex<Vec<f32>>>,
     error: &Arc<AtomicBool>,
     gain: f32,
 ) -> Result<cpal::Stream, String>
@@ -277,20 +259,21 @@ where
     f32: FromSample<T>,
 {
     let channels = config.channels as usize;
+    let cap = config.sample_rate.0 as usize * LIMIT_SECONDS as usize;
     let data = Arc::clone(data);
     let error = Arc::clone(error);
     device
         .build_input_stream(
-            config,
+            &config,
             move |samples: &[T], _| {
                 if let Ok(mut b) = data.lock() {
                     for frame in samples.chunks_exact(channels) {
-                        if b.pcm.len() >= b.cap {
+                        if b.len() >= cap {
                             break;
                         }
                         let v = frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>()
                             / channels as f32;
-                        b.pcm.push((v * gain).clamp(-1.0, 1.0));
+                        b.push((v * gain).clamp(-1.0, 1.0));
                     }
                 }
             },

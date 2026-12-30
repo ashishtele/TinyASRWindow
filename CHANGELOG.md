@@ -1,5 +1,11 @@
 # Changelog / История изменений
 
+## Unreleased
+
+Transcribe meetings from the tray using Windows playback with or without the microphone. Timestamped transcripts are saved locally, independently of push-to-talk dictation.
+
+Расшифровка встреч из трея с захватом системного звука и, по выбору, микрофона. Текст с отметками времени сохраняется локально, отдельно от диктовки по горячей клавише.
+
 ## v0.1.1
 
 Improved automatic paste when the original input temporarily loses focus. If it does not return within 1.15 seconds, the text remains on the clipboard. No added delay when focus is unchanged.
