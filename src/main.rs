@@ -492,7 +492,13 @@ impl App {
         }
         let (mode, mic_gain, loop_gain) = if self.cfg.loopback {
             let balance = self.cfg.loopback_balance as f32 / 100.0;
-            (speech::Mode::Mixed, 1.0 - balance, balance)
+            if balance >= 1.0 {
+                (speech::Mode::LoopbackOnly, 0.0, 1.0)
+            } else if balance <= 0.0 {
+                (speech::Mode::MicOnly, 1.0, 0.0)
+            } else {
+                (speech::Mode::Mixed, 1.0 - balance, balance)
+            }
         } else {
             (speech::Mode::MicOnly, 1.0, 0.0)
         };
