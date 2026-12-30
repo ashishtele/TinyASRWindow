@@ -11,7 +11,13 @@ use std::{
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=app-icon.rc");
     println!("cargo:rerun-if-changed=icon.ico");
-    embed_resource::compile_for_everything("app-icon.rc", embed_resource::NONE)
+    let version = [
+        concat!("ASR_MAJOR=", env!("CARGO_PKG_VERSION_MAJOR")),
+        concat!("ASR_MINOR=", env!("CARGO_PKG_VERSION_MINOR")),
+        concat!("ASR_PATCH=", env!("CARGO_PKG_VERSION_PATCH")),
+        concat!("ASR_VERSION=", env!("CARGO_PKG_VERSION")),
+    ];
+    embed_resource::compile_for_everything("app-icon.rc", version)
         .manifest_required()
         .expect("compile the TinyASR icon");
     // Independent gzip members let the app load weights concurrently without an on-disk cache.

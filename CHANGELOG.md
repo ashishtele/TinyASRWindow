@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 — 2026-12-30
 
 Meetings and private conversations can capture just the Teams desktop app, with or without a microphone. Private review now flags English safety language and lets you preview and save a separate call report with timestamped excerpts.
 

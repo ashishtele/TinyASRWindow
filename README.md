@@ -2,7 +2,7 @@
 
 Dictate into a text box or transcribe a Teams call. TinyASR runs offline and understands English, Russian, and Ukrainian.
 
-[Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/raw/refs/heads/main/release/TinyASR.exe) · [Changelog](CHANGELOG.md)
+[Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/releases/latest/download/TinyASR.exe) · [Release notes and checksum](https://github.com/ashishtele/TinyASRWindow/releases/latest) · [Changelog](CHANGELOG.md)
 
 The download is a single, unsigned executable. Windows SmartScreen may show a warning. No installer or separate model download is needed.
 

@@ -1,5 +1,13 @@
-# Release notes
+Download **TinyASR.exe** under **Assets** and run it on Windows x64. It works offline without an installer or a separate model download. The executable is unsigned, so Windows may show a warning.
 
-First public release: offline push-to-talk dictation for Windows x64. Russian and English interface; recognition in Russian, Ukrainian, and English. Run the portable `TinyASR.exe`, hold left Ctrl, speak, and release to paste. The executable is unsigned. Startup with Windows and temporary audio ducking are enabled on first run; both can be disabled in the tray menu.
+### What's new
 
-**Source:** [Tagged source for this release](https://github.com/eujekaok-del/TinyASR/tree/v0.1.0) under GPL‑3.0‑or‑later; see the repository for dependency licenses and build instructions. Check the download against `SHA256SUMS.txt`.
+- Capture the Teams desktop app with or without your microphone. Teams isolation requires Windows build 20348 or later. It was tested with simulated audio, not a live call.
+- Review names against a local CSV or SQLite directory. English safety flags highlight wording to check, not clinical findings.
+- Preview a call report with timestamped questions, follow-ups and other excerpts. Save it separately from the transcript.
+
+Try **Private HCP conversation → Try fictional demo** from the tray menu without recording anything. For real calls, get permission first. **Start meeting** saves text automatically. Muting Teams does not mute a microphone selected in TinyASR.
+
+To verify the download, run `Get-FileHash .\TinyASR.exe -Algorithm SHA256` in PowerShell and compare the result with **SHA256SUMS.txt**.
+
+[User guide and build instructions](https://github.com/ashishtele/TinyASRWindow/blob/v0.2.0/README.md) · [GPL-3.0-or-later](https://github.com/ashishtele/TinyASRWindow/blob/v0.2.0/LICENSE)
