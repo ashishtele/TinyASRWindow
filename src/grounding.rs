@@ -100,6 +100,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 #[rustfmt::skip]
 fn protected(word: &str) -> bool {
     word.chars().any(char::is_numeric)
+        || crate::signals::dose_unit(word)
         || matches!(word,
             "no" | "not" | "none" | "nor" | "never" | "without" | "cannot" | "t" |
             "negative" | "deny" | "denies" | "denied" | "avoid" | "stop" | "hold" |
@@ -108,10 +109,7 @@ fn protected(word: &str) -> bool {
             "fifteen" | "sixteen" | "seventeen" | "eighteen" | "nineteen" | "twenty" |
             "thirty" | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety" |
             "hundred" | "thousand" | "half" | "quarter" | "once" | "twice" | "daily" |
-            "mg" | "mcg" | "μg" | "µg" | "ml" | "g" | "kg" | "iu" | "units" | "unit" |
-            "milligram" | "milligrams" | "microgram" | "micrograms" | "gram" | "grams" |
-            "milliliter" | "milliliters" | "tablet" | "tablets" | "dose" | "doses" |
-            "capsule" | "capsules" | "weekly" | "monthly" | "percent" | "hourly" |
+            "weekly" | "monthly" | "percent" | "hourly" |
             "bid" | "tid" | "qid" | "prn" |
             "не" | "нет" | "ні" | "немає" | "без" | "никогда" | "ніколи" | "нельзя" |
             "мг" | "мкг" | "мл" | "г" | "кг" | "доза" | "дозы" | "дози" | "дозу" |

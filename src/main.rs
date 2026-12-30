@@ -10,6 +10,7 @@ mod panels;
 mod phonetic;
 mod private_audio;
 mod review;
+mod signals;
 mod speech;
 mod sqlite;
 mod ui;
@@ -18,6 +19,7 @@ mod wasapi_loopback;
 mod weights;
 mod workspace;
 use panels::{Page, Panel};
+use speech::Mode;
 use ui::UiLanguage;
 use vocabulary::Vocabulary;
 #[cfg(not(windows))]
@@ -370,7 +372,7 @@ enum Job {
         lang: String,
     },
     Meeting {
-        with_mic: bool,
+        mode: Mode,
         microphone: String,
         lang: String,
         ui: UiLanguage,
@@ -382,7 +384,7 @@ enum Reply {
     Ready,
     Error,
     Text(String),
-    MeetingStarted(bool),
+    MeetingStarted(Mode),
     MeetingDone(Result<Option<PathBuf>, String>),
 }
 struct Active {
@@ -469,19 +471,19 @@ impl App {
                         Reply::Text(speech::recognize(&m, &pcm, rate, &lang))
                     }
                     Job::Meeting {
-                        with_mic,
+                        mode,
                         microphone,
                         lang,
                         ui,
                         stop,
                     } => {
                         let started = || {
-                            send(Reply::MeetingStarted(with_mic));
+                            send(Reply::MeetingStarted(mode));
                         };
                         Reply::MeetingDone(meeting::run(
                             &m,
                             &lang,
-                            with_mic,
+                            mode,
                             &microphone,
                             ui,
                             stop,
@@ -667,10 +669,10 @@ impl App {
         }
         self.tray(hwnd, NIM_MODIFY);
     }
-    unsafe fn start_meeting(&mut self, hwnd: HWND, with_mic: bool) {
+    unsafe fn start_meeting(&mut self, hwnd: HWND, mode: Mode) {
         let (tx, stop) = mpsc::channel();
         let job = Job::Meeting {
-            with_mic,
+            mode,
             microphone: self.cfg.microphone.clone(),
             lang: self.cfg.lang.clone(),
             ui: self.cfg.ui,
@@ -790,16 +792,15 @@ impl App {
                     self.tray(hwnd, NIM_MODIFY);
                     self.note(hwnd, t.model_load_error);
                 }
-                Reply::MeetingStarted(with_mic) => {
+                Reply::MeetingStarted(mode) => {
                     if !self.processing {
-                        self.note(
-                            hwnd,
-                            if with_mic {
-                                t.mic_notice
-                            } else {
-                                t.playback_notice
-                            },
-                        );
+                        let notice = match mode {
+                            Mode::TeamsOnly => t.teams_notice,
+                            Mode::TeamsWithMic => t.teams_mic_notice,
+                            Mode::Mixed | Mode::MicOnly => t.mic_notice,
+                            Mode::LoopbackOnly => t.playback_notice,
+                        };
+                        self.note(hwnd, notice);
                     }
                 }
                 Reply::MeetingDone(result) => {
@@ -982,8 +983,13 @@ impl App {
         if self.meeting.is_some() {
             item(72, t.stop_meeting, !self.processing);
         } else {
-            item(70, t.meeting_mic, can_start);
-            item(71, t.meeting_playback, can_start);
+            submenu(menu, t.start_meeting, can_start, |sub| {
+                menu_item(sub, 74, t.teams_playback, can_start, false);
+                menu_item(sub, 75, t.teams_mic, can_start, false);
+                AppendMenuW(sub, MF_SEPARATOR, 0, null());
+                menu_item(sub, 71, t.meeting_playback, can_start, false);
+                menu_item(sub, 70, t.meeting_mic, can_start, false);
+            });
         }
         item(73, t.open_transcripts, true);
         separator();
@@ -1053,7 +1059,10 @@ impl App {
             83 if can_correct => self.open_panel(hwnd, Page::Correction),
             84 if can_start => self.open_panel(hwnd, Page::Setup),
             85 if can_start => self.open_panel(hwnd, Page::Vocabulary),
-            70 | 71 if can_start => self.start_meeting(hwnd, id == 70),
+            70 if can_start => self.start_meeting(hwnd, Mode::Mixed),
+            71 if can_start => self.start_meeting(hwnd, Mode::LoopbackOnly),
+            74 if can_start => self.start_meeting(hwnd, Mode::TeamsOnly),
+            75 if can_start => self.start_meeting(hwnd, Mode::TeamsWithMic),
             72 => self.stop_meeting(hwnd),
             73 => self.open_transcripts(hwnd),
             1 if !busy => {

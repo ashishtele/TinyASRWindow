@@ -18,11 +18,20 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_APARTMENTTHREADED,
+    COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
 };
+
+#[path = "wasapi_loopback/teams.rs"]
+mod teams;
 
 pub const SAMPLE_RATE: u32 = 16000;
 const MAX_SAMPLES: usize = SAMPLE_RATE as usize * 60;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    System,
+    Teams,
+}
 
 #[derive(Clone, Copy)]
 enum CaptureFormat {
@@ -54,6 +63,7 @@ struct Shared {
 pub struct WasapiLoopback {
     shared: Arc<Shared>,
     handle: Option<JoinHandle<()>>,
+    source: Source,
 }
 
 impl WasapiLoopback {
@@ -64,21 +74,40 @@ impl WasapiLoopback {
                 ..Shared::default()
             }),
             handle: None,
+            source: Source::System,
         })
     }
 
     pub fn start(&mut self, gain: f32) -> Result<(), String> {
-        if self.handle.is_some() {
+        self.start_source(gain, Source::System)
+    }
+
+    #[allow(dead_code)] // The standalone system-loopback example shares this module.
+    pub fn start_teams(&mut self, gain: f32) -> Result<(), String> {
+        self.start_source(gain, Source::Teams)
+    }
+
+    fn start_source(&mut self, gain: f32, source: Source) -> Result<(), String> {
+        if let Some(handle) = &self.handle {
+            if self.source != source || handle.is_finished() {
+                return Err("Stop loopback capture before changing or restarting it".into());
+            }
             return Ok(());
+        }
+        if self.source != source {
+            // Never expose undrained system audio as Teams audio after a restart.
+            lock(&self.shared.data).clear();
+            self.source = source;
         }
         self.shared.running.store(true, Ordering::Relaxed);
         let (shared, (tx, rx)) = (Arc::clone(&self.shared), channel());
         let h = thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                run_capture(&shared, gain, &tx)
+                run_capture(&shared, gain, source, &tx)
             }));
             let err = match r {
                 Ok(Ok(())) => return,
+                Ok(Err(e)) if source == Source::Teams => format!("Teams audio: {e}"),
                 Ok(Err(e)) => e.to_string(),
                 Err(p) => format!("Loopback thread panicked: {p:?}"),
             };
@@ -127,26 +156,17 @@ impl Drop for WasapiLoopback {
     }
 }
 
-unsafe fn run_capture(
-    shared: &Shared,
-    gain: f32,
-    ready_tx: &Sender<Result<(), String>>,
-) -> WinResult<()> {
-    CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-    let _com = Defer(|| CoUninitialize());
+unsafe fn system_client() -> WinResult<(IAudioClient, WAVEFORMATEX, CaptureFormat)> {
     let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     let client: IAudioClient = enumerator
         .GetDefaultAudioEndpoint(eRender, eConsole)?
         .Activate(CLSCTX_ALL, None)?;
     let fmt_ptr = client.GetMixFormat()?;
     let _fmt_mem = Defer(|| CoTaskMemFree(Some(fmt_ptr.cast::<c_void>())));
-    let (ch, src_rate) = ((*fmt_ptr).nChannels as usize, (*fmt_ptr).nSamplesPerSec);
-    let stride = (*fmt_ptr).nBlockAlign as usize;
     let cap_fmt = detect_format(fmt_ptr)
-        .filter(|_| ch > 0 && src_rate > 0)
+        .filter(|_| (*fmt_ptr).nChannels > 0 && (*fmt_ptr).nSamplesPerSec > 0)
         .ok_or_else(|| WinError::new(E_FAIL, "Unsupported system audio format"))?;
 
-    // Shared-mode loopback requires initialization and packet reads in the same COM apartment.
     client.Initialize(
         AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -155,17 +175,48 @@ unsafe fn run_capture(
         fmt_ptr,
         None,
     )?;
-    drop(_fmt_mem);
+    Ok((client, *fmt_ptr, cap_fmt))
+}
+
+unsafe fn run_capture(
+    shared: &Shared,
+    gain: f32,
+    source: Source,
+    ready_tx: &Sender<Result<(), String>>,
+) -> WinResult<()> {
+    let apartment = match source {
+        Source::System => COINIT_APARTMENTTHREADED,
+        Source::Teams => COINIT_MULTITHREADED,
+    };
+    CoInitializeEx(None, apartment).ok()?;
+    let _com = Defer(|| CoUninitialize());
+    let target = match source {
+        Source::System => None,
+        Source::Teams => Some(teams::Target::find()?),
+    };
+    let (client, fmt, cap_fmt) = match &target {
+        None => system_client()?,
+        Some(target) => (target.activate()?, teams::FORMAT, CaptureFormat::Pcm16),
+    };
+    let (ch, src_rate) = (fmt.nChannels as usize, fmt.nSamplesPerSec);
+    let stride = fmt.nBlockAlign as usize;
 
     let capture: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
     let _stop = Defer(|| drop(client.Stop()));
+    if let Some(target) = &target {
+        target.check_alive()?;
+    }
     let _ = ready_tx.send(Ok(()));
 
     let (mut mono, mut resampled) = (Vec::new(), Vec::new());
     while shared.running.load(Ordering::Relaxed) {
         if capture.GetNextPacketSize()? == 0 {
-            thread::sleep(Duration::from_millis(5));
+            if let Some(target) = &target {
+                target.wait_for_audio()?;
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
             continue;
         }
         let (mut ptr, mut frames, mut flags) = (ptr::null_mut(), 0, 0);
@@ -183,6 +234,12 @@ unsafe fn run_capture(
                 let bytes = std::slice::from_raw_parts(ptr, frames as usize * stride);
                 convert_into(&mut mono, bytes, ch, cap_fmt, gain);
             }
+        }
+        capture.ReleaseBuffer(frames)?;
+        if let Some(target) = &target {
+            target.check_alive()?;
+        }
+        if frames > 0 {
             let samples = if src_rate != SAMPLE_RATE {
                 resample_into(&mut resampled, &mono, src_rate, SAMPLE_RATE);
                 &resampled
@@ -193,7 +250,6 @@ unsafe fn run_capture(
             let keep = MAX_SAMPLES.saturating_sub(buf.len()).min(samples.len());
             buf.extend_from_slice(&samples[..keep]);
         }
-        capture.ReleaseBuffer(frames)?;
     }
     Ok(())
 }
@@ -289,6 +345,37 @@ mod tests {
         let mut out = Vec::new();
         convert_into(&mut out, input.as_flattened(), 2, CaptureFormat::Pcm16, 0.5);
         assert_eq!(out, [0.0, 0.25]);
+    }
+
+    #[test]
+    fn teams_pcm_matches_the_mono_asr_stream_and_clips_gain() {
+        let fmt = teams::FORMAT;
+        let format = unsafe { detect_format(&fmt) }.unwrap();
+        let input = [i16::MIN, -8192, 0, 8192, i16::MAX].map(i16::to_le_bytes);
+        let mut out = Vec::new();
+        convert_into(
+            &mut out,
+            input.as_flattened(),
+            fmt.nChannels as usize,
+            format,
+            2.0,
+        );
+        assert_eq!(out, [-1.0, -0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(fmt.nSamplesPerSec as usize, SAMPLE_RATE as usize);
+        assert_eq!(fmt.nAvgBytesPerSec as usize, SAMPLE_RATE as usize * 2);
+    }
+
+    #[test]
+    fn teams_start_cannot_succeed_on_an_existing_system_worker() {
+        let mut capture = WasapiLoopback::new(Arc::default()).unwrap();
+        let (tx, rx) = channel::<()>();
+        capture.handle = Some(thread::spawn(move || {
+            let _ = rx.recv();
+        }));
+        let result = capture.start_teams(1.0);
+        drop(tx);
+        capture.stop();
+        assert!(result.is_err());
     }
 
     #[test]

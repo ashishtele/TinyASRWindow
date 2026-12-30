@@ -62,8 +62,13 @@ translations! {
     autostart_save_error: "Не удалось сохранить настройку автозапуска.", "Couldn't save the startup setting.";
     autostart_enable_error: "Не удалось включить автозапуск TinyASR.", "Couldn't enable TinyASR at Windows startup.";
     recording_menu: "Идёт запись", "Recording";
-    meeting_mic: "Начать расшифровку встречи (система + микрофон)", "Start meeting (playback + mic)";
-    meeting_playback: "Начать расшифровку встречи (только система)", "Start meeting (playback only)";
+    start_meeting: "Начать встречу (автосохранение текста)", "Start meeting (autosave text)";
+    teams_playback: "Только Teams · без микрофона", "Teams only (no mic)";
+    teams_mic: "Teams + микрофон", "Teams + mic";
+    meeting_mic: "Все приложения + микрофон", "All apps + mic";
+    meeting_playback: "Все приложения · без микрофона", "All apps (no mic)";
+    teams_notice: "Только звук приложения Teams. Микрофон выключен.", "Transcribing Teams desktop audio only. Microphone is off.";
+    teams_mic_notice: "Звук Teams и микрофон, даже если он выключен в Teams.", "Transcribing Teams desktop audio and your microphone, even when muted in Teams.";
     meeting_active: "Идёт расшифровка встречи", "Transcribing meeting";
     stop_meeting: "Остановить и сохранить расшифровку", "Stop and save transcript";
     open_transcripts: "Открыть папку расшифровок", "Open transcripts folder";

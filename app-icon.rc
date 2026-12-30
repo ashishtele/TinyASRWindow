@@ -33,12 +33,14 @@ BEGIN
     LABEL(311, "Текст для сохранения", "Reviewed text · what will be saved")
     LABEL(313, "Изменить", "Edit text")
     LABEL(315, "Сбросить", "Reset line")
-    LABEL(316, "Текст проверен. Разрешаю сохранить его локально в открытом виде.", "I reviewed the transcript and authorize saving the reviewed text locally as a plain text file.")
+    LABEL(316, "Разрешаю сохранить расшифровку в открытом виде.", "I approve saving the transcript locally as plain text.")
     LABEL(317, "Сохранить текст", "Save reviewed text")
     LABEL(320, "Лично · микрофон", "In person · microphone only")
-    LABEL(321, "Teams · звук ПК и микрофон", "Teams · playback + microphone")
-    LABEL(322, "Только звук ПК", "Playback only")
+    LABEL(321, "Все приложения + микрофон", "All apps + microphone")
+    LABEL(322, "Все приложения · без микрофона", "All apps (no microphone)")
     LABEL(323, "Локальный WAV", "Import a local WAV file")
+    LABEL(324, "Только Teams · без микрофона", "Teams only (no microphone)")
+    LABEL(325, "Teams + микрофон", "Teams + microphone")
     LABEL(330, "Только выбранный микрофон. Реплики не разделяются по людям.", "Uses the selected microphone. A shared mic cannot distinguish individual speakers.")
     LABEL(331, "Все приложения на выходе Windows и микрофон, даже если он отключён в Teams.", "Captures ALL apps on Windows default output plus the microphone, even if muted in Teams.")
     LABEL(332, "Все приложения на выходе Windows. Микрофон выключен.", "Captures ALL apps on Windows default output. Your microphone stays off.")
@@ -57,6 +59,15 @@ BEGIN
     LABEL(345, "Проверьте строку", "Invalid or duplicate entry on line")
     LABEL(346, "Отпустите для вставки. Меню приложения находится в трее.", "Release to paste. Use the system tray for meetings and settings.")
     LABEL(347, "TinyASR | Беседа с врачом", "TinyASR | Private HCP conversation")
+    LABEL(348, "Только приложение Teams, не браузер. Микрофон выключен. Нет перехода на звук всех приложений.", "Teams desktop audio only, not the browser. No microphone. Never switches to all apps.")
+    LABEL(349, "Звук приложения Teams и микрофон, даже если он выключен в Teams. Не для браузера.", "Teams desktop audio plus your microphone, even when muted in Teams. Not for browser calls.")
+    LABEL(350, "К следующей метке", "Next safety flag")
+    LABEL(351, "Проверено", "Mark reviewed")
+    LABEL(352, "Включить в отчёт", "Include in report")
+    LABEL(353, "Просмотр отчёта", "Preview call report")
+    LABEL(401, "К расшифровке", "Back to review")
+    LABEL(402, "Я проверил отчёт и разрешаю сохранить его локально в открытом виде.", "I reviewed this report and approve saving it locally as plain text.")
+    LABEL(403, "Сохранить отчёт", "Save call report")
     LABEL(411, "Микрофон для диктовки и встреч", "Microphone for dictation and meetings")
     LABEL(413, "Учиться на моих исправлениях в TinyASR", "Learn from corrections I submit in TinyASR")
     LABEL(414, "Исправьте одну фразу в двух диктовках. Текст других приложений не читается.", "Correct a phrase in two separate dictations to learn it. TinyASR never reads text from other apps.")
@@ -68,7 +79,7 @@ BEGIN
     LABEL(609, "Вставить имя", "Insert selected name")
     LABEL(613, "Применить", "Apply edit")
     LABEL(615, "Отменить", "Cancel edit")
-    LABEL(712, "Сверьте имена, дозы и отрицания. Система может пропустить ошибки. Удалите личные данные.", "Verify names, doses and negations. Suggestions can be wrong or missing. Redact sensitive lines before saving.")
+    LABEL(712, "Метки только для английской речи. Проверьте имена, дозы и отрицания. Скройте личные данные.", "English flags can miss risks. Check names, doses and negations. Remove personal details before saving.")
     LABEL(713, "Только в памяти · изменения не сохраняются автоматически.", "Memory only   /   No automatic saves")
     LABEL(813, "Выделите ошибку, найдите имя выше и вставьте его.", "Select text below, search the directory above, then insert a name.")
     LABEL(902, "Отменить", "Discard")
@@ -141,7 +152,7 @@ BEGIN
     LTEXT "", 108, 304, 83, 229, 12
     LISTBOX 109, 304, 97, 229, 95, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
     LTEXT "", 110, 14, 204, 229, 12
-    COMBOBOX 111, 14, 218, 229, 96, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL
+    COMBOBOX 111, 14, 218, 229, 130, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL
     LTEXT "", 112, 257, 204, 276, 12
     LTEXT "", 113, 257, 219, 276, 26, SS_NOPREFIX
     LTEXT "", 114, 14, 250, 519, 25, SS_NOPREFIX
@@ -158,9 +169,11 @@ BEGIN
 
     LTEXT "", 300, 14, 59, 214, 12
     EDITTEXT 301, 14, 73, 217, 18, ES_AUTOHSCROLL
-    LISTBOX 302, 14, 96, 217, 160, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
-    PUSHBUTTON "", 303, 14, 262, 105, 20
-    PUSHBUTTON "", 304, 126, 262, 105, 20
+    LISTBOX 302, 14, 96, 217, 137, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "", 303, 14, 238, 105, 20
+    PUSHBUTTON "", 304, 126, 238, 105, 20
+    PUSHBUTTON "", 350, 14, 262, 105, 20
+    PUSHBUTTON "", 351, 126, 262, 105, 20
     LTEXT "", 305, 244, 59, 289, 12, SS_NOPREFIX
     EDITTEXT 306, 244, 73, 289, 42, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
     COMBOBOX 307, 244, 121, 289, 102, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
@@ -173,8 +186,15 @@ BEGIN
     PUSHBUTTON "", 313, 244, 262, 91, 20
     PUSHBUTTON "", 314, 342, 262, 91, 20
     PUSHBUTTON "", 315, 440, 262, 93, 20
-    AUTOCHECKBOX "", 316, 14, 286, 519, 15
+    AUTOCHECKBOX "", 316, 14, 286, 354, 15
+    AUTOCHECKBOX "", 352, 385, 286, 148, 15
+    PUSHBUTTON "", 353, 14, 307, 142, 23
     PUSHBUTTON "", 317, 397, 307, 136, 23
+
+    EDITTEXT 400, 14, 60, 519, 214, ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL
+    AUTOCHECKBOX "", 402, 14, 282, 519, 18
+    PUSHBUTTON "", 401, 14, 307, 142, 23
+    PUSHBUTTON "", 403, 397, 307, 136, 23
 
     PUSHBUTTON "", IDCANCEL, 292, 307, 97, 23
     LTEXT "", 13, 14, 309, 270, 25, SS_NOPREFIX

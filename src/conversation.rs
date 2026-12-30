@@ -113,7 +113,10 @@ impl Request {
                         Ok(p) => (Source::Wav(p), "WAV"),
                         Err(e) => return Update::Finished(Err(e.to_string())),
                     },
-                    other => (other, "Playback"),
+                    Source::Live(mode) => {
+                        let label = if mode.teams() { "Teams" } else { "Playback" };
+                        (Source::Live(mode), label)
+                    }
                 };
                 let forward = |event| {
                     emit(match event {
@@ -136,16 +139,29 @@ impl Request {
     }
 }
 
-pub fn save(review: &Review, catalog: Option<&Catalog>) -> io::Result<PathBuf> {
-    let root =
-        std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("Missing LOCALAPPDATA"))?;
-    save_in(Path::new(&root), review, catalog)
+pub enum Export<'a> {
+    Transcript,
+    Report(&'a str),
 }
 
-fn save_in(root: &Path, review: &Review, catalog: Option<&Catalog>) -> io::Result<PathBuf> {
-    if !review.can_save() {
-        return Err(io::Error::other("Review is not complete"));
-    }
+pub fn save(review: &Review, catalog: Option<&Catalog>, export: Export<'_>) -> io::Result<PathBuf> {
+    let root =
+        std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("Missing LOCALAPPDATA"))?;
+    save_in(Path::new(&root), review, catalog, export)
+}
+
+fn save_in(
+    root: &Path,
+    review: &Review,
+    catalog: Option<&Catalog>,
+    export: Export<'_>,
+) -> io::Result<PathBuf> {
+    let prefix = match export {
+        Export::Transcript if review.can_save() => "Reviewed",
+        Export::Transcript => return Err(io::Error::other("Review is not complete")),
+        Export::Report(preview) if review.report(catalog)? == preview => "CallReport",
+        Export::Report(_) => return Err(io::Error::other("Report changed. Preview it again.")),
+    };
     let mut folder = local(root)?;
     for name in ["TinyASR", "Reviewed"] {
         folder.push(name);
@@ -157,12 +173,15 @@ fn save_in(root: &Path, review: &Review, catalog: Option<&Catalog>) -> io::Resul
     let mut t = Default::default();
     unsafe { GetLocalTime(&mut t) };
     let path = folder.join(format!(
-        "Reviewed-{:04}-{:02}-{:02}-{:02}{:02}{:02}-{:03}.txt",
+        "{prefix}-{:04}-{:02}-{:02}-{:02}{:02}{:02}-{:03}.txt",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     ));
     let mut file = BufWriter::new(File::create_new(&path)?);
-    if let Err(e) = review
-        .write(catalog, &mut file)
+    let result = match export {
+        Export::Transcript => review.write(catalog, &mut file),
+        Export::Report(preview) => file.write_all(preview.as_bytes()),
+    };
+    if let Err(e) = result
         .and_then(|_| file.flush())
         .and_then(|_| file.get_ref().sync_all())
     {
@@ -186,6 +205,86 @@ mod tests {
     fn reject_nonlocal_sources_before_opening_them() {
         assert!(local(Path::new(r"\\example.invalid\share\file.wav")).is_err());
         assert!(local(Path::new(r"foo.csv")).is_err());
+    }
+
+    #[test]
+    fn report_only_saves_the_exact_reviewed_preview() {
+        let root = std::env::temp_dir().join(format!("tinyasr-report-{}", std::process::id()));
+        let mut line = Line::new(42_000, "Teams", "Please send the slides.".into(), None, &[]);
+        line.marked = true;
+        let mut review = Review {
+            lines: vec![line],
+            incomplete: true,
+            ..Review::default()
+        };
+        let stale = review.report(None).unwrap();
+        review.lines[0].edited = Some("I will send the brochure.".into());
+        review.lines[0].refresh(None);
+        fs::create_dir(&root).unwrap();
+        assert!(save_in(&root, &review, None, Export::Report(&stale)).is_err());
+        assert!(save_in(&root, &review, None, Export::Transcript).is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let text = review.report(None).unwrap();
+        assert!(text.contains("INCOMPLETE") && text.contains("[00:00:42] Teams"));
+        assert!(!text.contains("slides"));
+        let path = save_in(&root, &review, None, Export::Report(&text)).unwrap();
+        assert!(path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("CallReport-"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(path.parent().unwrap()).unwrap();
+        fs::remove_dir(root.join("TinyASR")).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "set TINYASR_TEST_REVIEW_WAV to synthetic English speech: The patient reported dizziness after taking twenty milligrams. I will follow up on Friday."]
+    fn private_wav_safety_review_to_report() {
+        let (_tx, control) = std::sync::mpsc::channel();
+        let job = Request::Capture {
+            source: Source::Wav(std::env::var_os("TINYASR_TEST_REVIEW_WAV").unwrap().into()),
+            lang: "en".into(),
+            microphone: String::new(),
+            control,
+            selected: vec![],
+            catalog: None,
+        };
+        let review = std::cell::RefCell::new(Review::default());
+        let result = job.run(&crate::speech::model().unwrap(), |update| {
+            if let Update::Line(line) = update {
+                review.borrow_mut().lines.push(line);
+            }
+            true
+        });
+        let Update::Finished(result) = result else {
+            panic!("expected completion")
+        };
+        result.unwrap();
+        let mut review = review.into_inner();
+        assert!(review.report(None).is_err());
+        for line in &mut review.lines {
+            line.flags_reviewed = true;
+        }
+        let text = review.report(None).unwrap();
+        for expected in [
+            "WAV",
+            "reaction",
+            "dose",
+            "follow-up",
+            "dizziness",
+            "Friday",
+        ] {
+            assert!(text.contains(expected), "missing {expected} in {text}");
+        }
+        assert!(text.contains("20 mg") || text.contains("20 milligrams"));
+        for line in &review.lines {
+            assert!(text.contains(&line.original));
+        }
+        assert!(!review.can_save());
     }
 
     #[test]
@@ -281,7 +380,7 @@ mod tests {
             .lines
             .iter()
             .any(|line| line.millis >= 60_000 && line.pending() > 0));
-        assert!(save_in(&folder, &review, Some(&catalog)).is_err());
+        assert!(save_in(&folder, &review, Some(&catalog), Export::Transcript).is_err());
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         for line in &mut review.lines {
             for c in &mut line.checks {
@@ -289,7 +388,7 @@ mod tests {
             }
         }
         review.confirmed = true;
-        let output = save_in(&folder, &review, Some(&catalog)).unwrap();
+        let output = save_in(&folder, &review, Some(&catalog), Export::Transcript).unwrap();
         let text = fs::read_to_string(&output).unwrap();
         assert!(text.contains("Nextepsa") && !text.contains("next steps"));
         fs::remove_file(&output).unwrap();

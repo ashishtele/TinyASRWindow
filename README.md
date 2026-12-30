@@ -4,6 +4,8 @@ Dictate into a text box or transcribe a Teams call. TinyASR runs offline and und
 
 [Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/raw/refs/heads/main/release/TinyASR.exe) · [Changelog](CHANGELOG.md)
 
+The download is a single, unsigned executable. Windows SmartScreen may show a warning. No installer or separate model download is needed.
+
 Run `TinyASR.exe`, choose your microphone, and click **Start practice**. You'll see what TinyASR heard. The text disappears when you close setup.
 
 Right-click the icon near the Windows clock for settings. TinyASR starts with Windows by default. Uncheck **Start with Windows** to turn that off.
@@ -29,26 +31,36 @@ These rules apply to dictation only.
 
 **Start meeting** saves text as people speak. To review the transcript before saving anything, choose **Private HCP conversation** instead.
 
-Get everyone's permission first. TinyASR doesn't join the call or notify participants. It hears **all apps** playing through the default Windows output, so close anything you don't want transcribed. If you include your microphone, **muting Teams doesn't mute TinyASR**.
+Get everyone's permission first. TinyASR doesn't join the call or notify participants. If you include your microphone, **muting Teams doesn't mute TinyASR**.
 
 ### Teams meetings
 
-1. Set the Teams speaker to the Windows default output. If you want your own voice in the transcript, select the same microphone in Teams and TinyASR.
-2. In the tray menu, choose **Start meeting (playback + mic)** or **Start meeting (playback only)**.
-3. Choose **Stop and save transcript** when you're done. Leaving Teams doesn't stop TinyASR.
+Open the desktop Teams app, then choose a source under **Start meeting**:
 
-Use **Open transcripts folder** to find the timestamped text in `%LOCALAPPDATA%\TinyASR\Transcripts`. `Mic` and `Playback` tell you where the sound came from, not who spoke. TinyASR doesn't save the audio.
+- **Teams only** captures audio from the desktop app, including notifications. **Teams + mic** adds your voice.
+- **All apps** works for browser calls but captures everything playing through the default Windows output. Close other audio sources first.
+
+Teams isolation requires Windows build 20348 or later. If it fails, TinyASR reports an error rather than switching to all apps. We've tested it with simulated audio, not a live Teams call. Try a short test call before relying on it.
+
+Choose **Stop and save transcript** when you're done. Leaving the call doesn't stop transcription if Teams stays open.
+
+Use **Open transcripts folder** to find the timestamped text in `%LOCALAPPDATA%\TinyASR\Transcripts`. `Teams`, `Mic` and `Playback` label audio sources, not people. TinyASR doesn't save the audio.
 
 ### Private conversations with healthcare professionals
 
-Open **Private HCP conversation → Try fictional demo**. You'll see “Valenix” in the transcript and “Velunexa” as a suggested spelling. Nothing changes until you approve it. The demo doesn't use your microphone.
+Open **Private HCP conversation → Try fictional demo** to try the review without recording. Check the suggested correction from “Valenix” to “Velunexa,” review the line about dizziness, then preview the call report.
 
 For a real conversation:
 
 1. If you want name suggestions, choose **Import local CSV / SQLite**. Shortlist the physicians and products you expect to discuss to break ties between similar names.
-2. Select your microphone, computer audio, both, or a local WAV file. Confirm you have permission. During a live call you can pause or bookmark a line.
-3. Choose **Stop and review**. Accept or reject each suggestion, edit mistakes, and redact sensitive lines. Double-check names, doses, and words like “not.”
-4. Choose **Save reviewed text** to save a plain-text file in `%LOCALAPPDATA%\TinyASR\Reviewed`, or close without saving to discard it.
+2. Choose Teams or all apps (with or without your mic), just the mic, or a local WAV. Confirm you have permission. During a live call you can pause or bookmark a line.
+3. Choose **Stop and review**. Resolve name suggestions. Use **Next safety flag** to check the wording, then edit, redact, or **Mark reviewed**.
+4. Use **Include in report** to adjust the selected lines. **Preview call report** groups timestamped excerpts by topic, including questions, access issues and follow-ups. Check the preview before saving.
+5. Choose **Save call report**, **Save reviewed text**, or both. Each needs separate approval and creates a plain-text file in `%LOCALAPPDATA%\TinyASR\Reviewed`.
+
+**Check both files before saving.** TinyASR leaves lines flagged for identifying information out of the report, but keeps them in the transcript unless you edit or redact them.
+
+The English safety checks look for possible reactions, product complaints, off-label use, identifiers, doses and negations. They can miss details or flag harmless wording. They don't make clinical assessments or submit safety reports.
 
 Until you save, the transcript stays in memory. TinyASR doesn't save the audio, copy private text to the clipboard, or learn from the call. It forgets the directory when you close the conversation. Your original files stay on disk.
 

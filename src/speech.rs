@@ -160,6 +160,18 @@ pub enum Mode {
     MicOnly,
     LoopbackOnly,
     Mixed,
+    TeamsOnly,
+    TeamsWithMic,
+}
+
+impl Mode {
+    pub fn has_mic(self) -> bool {
+        matches!(self, Self::MicOnly | Self::Mixed | Self::TeamsWithMic)
+    }
+
+    pub fn teams(self) -> bool {
+        matches!(self, Self::TeamsOnly | Self::TeamsWithMic)
+    }
 }
 
 pub fn microphones() -> Result<Vec<String>, String> {
@@ -207,7 +219,16 @@ impl Recording {
             error: Arc::default(),
             mode,
         };
-        if mode != Mode::LoopbackOnly {
+        if mode != Mode::MicOnly {
+            let mut lb = WasapiLoopback::new(Arc::clone(&rec.error))?;
+            if mode.teams() {
+                lb.start_teams(loop_gain)?;
+            } else {
+                lb.start(loop_gain)?;
+            }
+            rec.loopback = Some(lb);
+        }
+        if mode.has_mic() {
             let dev = microphone(mic)?;
             let sup = dev.default_input_config().map_err(|e| e.to_string())?;
             let (fmt, cfg) = (sup.sample_format(), sup.config());
@@ -229,11 +250,6 @@ impl Recording {
             .map_err(|e| e.to_string())?;
             s.play().map_err(|e| e.to_string())?;
             rec.mic_stream = Some(s);
-        }
-        if mode != Mode::MicOnly {
-            let mut lb = WasapiLoopback::new(Arc::clone(&rec.error))?;
-            lb.start(loop_gain)?;
-            rec.loopback = Some(lb);
         }
         Ok(rec)
     }
@@ -299,8 +315,8 @@ impl Recording {
         let (mut mic, play) = self.drain_tracks();
         match self.mode {
             Mode::MicOnly => (mic, self.rate),
-            Mode::LoopbackOnly => (play, RATE),
-            Mode::Mixed => {
+            Mode::LoopbackOnly | Mode::TeamsOnly => (play, RATE),
+            Mode::Mixed | Mode::TeamsWithMic => {
                 if self.rate != RATE {
                     mic = resample(&mic, self.rate);
                 }

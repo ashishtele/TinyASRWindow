@@ -1,9 +1,10 @@
 use crate::{
-    conversation::{self, Request, Update},
+    conversation::{self, Export, Request, Update},
     grounding::{Catalog, Evidence, Kind},
     panels::Dialog,
     private_audio::{Control, Source},
     review::{timestamp, Decision, Line, Review, DEMO},
+    speech::Mode,
     wide, App, Job, UiLanguage, KEY,
 };
 use std::{
@@ -54,6 +55,24 @@ const RESET: i32 = 315;
 const CONFIRM: i32 = 316;
 const SAVE: i32 = 317;
 const LOOKUP: i32 = 318;
+const NEXT_FLAG: i32 = 350;
+const ACK: i32 = 351;
+const INCLUDE: i32 = 352;
+const REPORT: i32 = 353;
+const REPORT_TEXT: i32 = 400;
+const BACK: i32 = 401;
+const APPROVE: i32 = 402;
+const SAVE_REPORT: i32 = 403;
+
+// Keep each audio route paired with its label and consent notice.
+const SOURCES: [(Option<Mode>, u32, u32); 6] = [
+    (Some(Mode::MicOnly), 320, 330),
+    (Some(Mode::TeamsOnly), 324, 348),
+    (Some(Mode::TeamsWithMic), 325, 349),
+    (Some(Mode::LoopbackOnly), 322, 332),
+    (Some(Mode::Mixed), 321, 331),
+    (None, 323, 333),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Phase {
@@ -67,6 +86,7 @@ enum Phase {
     Stopping,
     Discarding,
     Review,
+    Report,
 }
 
 #[derive(Default)]
@@ -82,12 +102,14 @@ pub struct Workspace {
     elapsed: Duration,
     displayed: Cell<Option<(u64, usize)>>,
     pending: usize,
+    flags: usize,
     bookmarks: usize,
     review: Review,
     visible: Vec<usize>,
     current: Option<usize>,
     editing: bool,
     saved: bool,
+    report_saved: bool,
 }
 
 impl Deref for Workspace {
@@ -129,7 +151,8 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 | (MATCHES | SHORTLIST, LBN_DBLCLK)
                 | (
                     IDCANCEL | 101 | 102 | 106 | 107 | CONSENT | START | PAUSE | MARK | STOP | 303
-                    | 304 | ACCEPT | KEEP | EDIT | REDACT | RESET | CONFIRM | SAVE,
+                    | 304 | ACCEPT | KEEP | EDIT | REDACT | RESET | CONFIRM | SAVE | NEXT_FLAG
+                    | ACK | INCLUDE | REPORT | BACK | APPROVE | SAVE_REPORT,
                     0,
                 ) => id as usize,
                 _ => return 0,
@@ -199,11 +222,42 @@ impl Workspace {
         this.labels(
             0,
             &[
-                10, 11, 12, 13, 100, 101, 102, 103, 106, 107, 108, 110, 112, CONSENT, MARK, STOP,
-                300, 303, 304, ACCEPT, KEEP, 311, EDIT, RESET, CONFIRM, SAVE,
+                10,
+                11,
+                12,
+                13,
+                100,
+                101,
+                102,
+                103,
+                106,
+                107,
+                108,
+                110,
+                112,
+                CONSENT,
+                MARK,
+                STOP,
+                300,
+                303,
+                304,
+                ACCEPT,
+                KEEP,
+                311,
+                EDIT,
+                RESET,
+                CONFIRM,
+                SAVE,
+                NEXT_FLAG,
+                ACK,
+                INCLUDE,
+                REPORT,
+                BACK,
+                APPROVE,
+                SAVE_REPORT,
             ],
         );
-        for id in 320..=323 {
+        for (_, id, _) in SOURCES {
             this.add(SOURCE, &this.string(id));
         }
         this.select(SOURCE, Some(0));
@@ -242,10 +296,15 @@ impl Workspace {
     }
 
     unsafe fn page(&self, page: i32) {
-        for id in (100..=116).chain(200..=206).chain(300..=317) {
+        for id in (100..=116)
+            .chain(200..=206)
+            .chain(300..=317)
+            .chain(NEXT_FLAG..=REPORT)
+            .chain(REPORT_TEXT..=SAVE_REPORT)
+        {
             self.visible(id, page == id / 100);
         }
-        self.visible(13, page != 2);
+        self.visible(13, page == 1);
         self.labels(0, &[IDCANCEL]);
     }
 
@@ -274,10 +333,14 @@ impl Workspace {
     }
 
     unsafe fn source_info(&self) {
-        let source = self.selected_index(SOURCE).unwrap_or(3) as u32;
-        let notice = self.string(330 + source);
+        let Some(&(mode, _, id)) = self.selected(SOURCE, &SOURCES) else {
+            self.enable(START, false);
+            self.set(114, &self.string(337));
+            return;
+        };
+        let notice = self.string(id);
         self.set(114, &format!("{notice}\r\n{}", self.string(334)));
-        self.set(START, &self.string(if source == 3 { 336 } else { 335 }));
+        self.set(START, &self.string(if mode.is_none() { 336 } else { 335 }));
         self.enable(START, self.phase == Phase::Prepare && self.checked(CONSENT));
     }
 
@@ -342,6 +405,7 @@ fn row(line: &Line, text: &str) -> String {
     let mark = if line.marked { '*' } else { ' ' };
     let state = match () {
         _ if line.redacted => "[-]",
+        _ if line.needs_review() => "[!]",
         _ if line.pending() > 0 => "[?]",
         _ if !line.checks.is_empty() || line.edited.is_some() => "[+]",
         _ => "   ",
@@ -415,6 +479,7 @@ impl App {
             Phase::Prepare => work.prepare(id, self),
             Phase::Live | Phase::Paused => work.live(id),
             Phase::Review => work.review_action(id),
+            Phase::Report => work.report_action(id),
             _ => Ok(()),
         };
         if let Err(e) = result {
@@ -453,6 +518,12 @@ impl Workspace {
             (1300, "Mic", "Hello, Dr. Mairo Landel."),
             (3500, "Playback", "Could we go over Valenix and ori vanta?"),
             (7800, "Mic", "I will follow up on Friday."),
+            (
+                10400,
+                "Playback",
+                "The patient reported dizziness after the first dose.",
+            ),
+            (14200, "Playback", "Prior authorization is still pending."),
         ] {
             self.review
                 .lines
@@ -465,9 +536,27 @@ impl Workspace {
     }
 
     unsafe fn show_review(&mut self) {
-        self.phase = Phase::Review;
         self.review.lines.sort_by_key(|line| line.millis);
         self.set(LIVE, "");
+        self.pending = self.review.pending();
+        self.flags = self
+            .review
+            .lines
+            .iter()
+            .filter(|l| l.needs_review())
+            .count();
+        self.bookmarks = self.review.lines.iter().filter(|l| l.marked).count();
+        self.current = self
+            .review
+            .lines
+            .iter()
+            .position(|l| l.pending() > 0 || l.needs_review());
+        self.review_page();
+        self.refresh_lines();
+    }
+
+    unsafe fn review_page(&mut self) {
+        self.phase = Phase::Review;
         self.page(3);
         let ui = self.ui;
         self.set(
@@ -480,13 +569,68 @@ impl Workspace {
                 ui.choose("Проверка расшифровки", "Review conversation")
             },
         );
-        self.labels(700, &[12, 13]);
-        self.pending = self.review.pending();
-        self.bookmarks = self.review.lines.iter().filter(|l| l.marked).count();
-        self.current = self.review.lines.iter().position(|l| l.pending() > 0);
-        self.refresh_lines();
         self.review_status();
         SetFocus(GetDlgItem(self.hwnd, LINES));
+    }
+
+    unsafe fn preview_report(&mut self) -> Result<(), String> {
+        let ui = self.ui;
+        let text = self
+            .review
+            .report(self.directory.as_deref())
+            .map_err(|e| e.to_string())?;
+        self.set(REPORT_TEXT, &text);
+        if self.read(REPORT_TEXT) != text {
+            self.set(REPORT_TEXT, "");
+            return Err(ui
+                .choose(
+                    "Не удалось показать весь отчёт.",
+                    "Cannot display the complete report.",
+                )
+                .into());
+        }
+        self.phase = Phase::Report;
+        self.page(4);
+        self.set(10, ui.choose("Отчёт о беседе", "Call report preview"));
+        self.set(11, ui.choose("04   /   ОТЧЁТ", "04   /   REPORT"));
+        self.set(12, ui.choose(
+            "Только выбранные фразы. Отчёт не заменяет сообщение о нежелательных явлениях.",
+            "Selected lines only. This report does not replace safety reporting. Saving it does not save the transcript.",
+        ));
+        self.send(APPROVE, BM_SETCHECK, 0, 0);
+        self.enable(APPROVE, !self.report_saved);
+        self.enable(SAVE_REPORT, false);
+        SetFocus(GetDlgItem(self.hwnd, REPORT_TEXT));
+        self.send(REPORT_TEXT, EM_SETSEL, 0, 0);
+        Ok(())
+    }
+
+    unsafe fn report_action(&mut self, id: i32) -> Result<(), String> {
+        let ui = self.ui;
+        match id {
+            BACK => {
+                self.set(REPORT_TEXT, "");
+                self.review_page();
+                self.detail();
+            }
+            APPROVE => self.enable(SAVE_REPORT, !self.report_saved && self.checked(APPROVE)),
+            SAVE_REPORT if !self.report_saved && self.checked(APPROVE) => {
+                let text = self.read(REPORT_TEXT);
+                let path = conversation::save(
+                    &self.review,
+                    self.directory.as_deref(),
+                    Export::Report(&text),
+                )
+                .map_err(|e| e.to_string())?;
+                self.report_saved = true;
+                self.enable(APPROVE, false);
+                self.enable(SAVE_REPORT, false);
+                let title = ui.choose("Отчёт сохранён:", "Report saved:");
+                self.message(&format!("{title}\n{}", path.display()), MB_OK);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     unsafe fn refresh_lines(&mut self) {
@@ -513,22 +657,35 @@ impl Workspace {
 
     unsafe fn review_status(&self) {
         let left = self.ui.choose("не проверено", "checks left");
-        self.set(11, &format!("03   /   {} {left}", self.pending));
+        let status = if self.flags == 0 {
+            format!("03   /   {} {left}", self.pending)
+        } else {
+            let names = self.ui.choose("имён", "names");
+            let flags = self.ui.choose("меток", "flags");
+            format!(
+                "03   /   {} {names}   /   {} {flags}",
+                self.pending, self.flags
+            )
+        };
+        self.set(11, &status);
         self.enable(303, self.pending > 0);
         self.enable(304, self.bookmarks > 0);
-        self.enable(CONFIRM, self.pending == 0 && !self.saved);
-        self.enable(SAVE, !self.saved && self.review.can_save());
+        self.enable(NEXT_FLAG, self.flags > 0);
+        let ready = self.pending == 0 && self.flags == 0;
+        self.enable(CONFIRM, ready && !self.saved);
+        self.enable(SAVE, ready && !self.saved && self.review.confirmed);
+        self.enable(REPORT, ready);
     }
 
-    unsafe fn next(&mut self, check: bool) {
+    unsafe fn next(&mut self, id: i32) {
         let start = self.current.map_or(0, |i| i + 1);
         let n = self.review.lines.len();
         if let Some(i) = (start..start + n).map(|v| v % n).find(|&i| {
             let line = &self.review.lines[i];
-            if check {
-                line.pending() > 0
-            } else {
-                line.marked
+            match id {
+                303 => line.pending() > 0,
+                NEXT_FLAG => line.needs_review(),
+                _ => line.marked,
             }
         }) {
             if self.read(FILTER).is_empty() {
@@ -548,6 +705,35 @@ impl Workspace {
         let line = self.current.map(|i| &self.review.lines[i]);
         self.clear(MENTION);
         let redacted = line.is_some_and(|l| l.redacted);
+        if let Some(l) = line.filter(|l| l.has_flags()) {
+            let state = if l.flags_reviewed {
+                ui.choose("Проверено", "Reviewed")
+            } else {
+                ui.choose("Проверьте", "Check this line")
+            };
+            self.set(12, &format!("{state}: {}", l.labels(ui, true)));
+        } else {
+            self.labels(700, &[12]);
+        }
+        self.enable(
+            ACK,
+            !self.saved && line.is_some_and(|l| l.needs_review() && l.pending() == 0),
+        );
+        self.enable(INCLUDE, line.is_some_and(Line::report_allowed));
+        self.send(
+            INCLUDE,
+            BM_SETCHECK,
+            usize::from(line.is_some_and(Line::included)),
+            0,
+        );
+        if line.is_some_and(|l| !l.report_allowed() && !l.redacted) {
+            self.set(
+                INCLUDE,
+                ui.choose("Личные данные: скрыто", "Personal details: excluded"),
+            );
+        } else {
+            self.labels(0, &[INCLUDE]);
+        }
         let redact = ui.choose("Скрыть", "Redact line");
         let undo = ui.choose("Вернуть", "Unredact");
         self.set(REDACT, if redacted { undo } else { redact });
@@ -641,9 +827,12 @@ impl Workspace {
 
     unsafe fn edit_mode(&mut self, enabled: bool) {
         self.editing = enabled;
+        self.visible(REPORT, !enabled);
+        self.visible(13, enabled && self.directory.is_some());
         self.send(PREVIEW, EM_SETREADONLY, (!enabled) as usize, 0);
         for id in [
             FILTER, LINES, 303, 304, MENTION, OPTIONS, ACCEPT, KEEP, REDACT, CONFIRM, SAVE,
+            NEXT_FLAG, ACK, INCLUDE, REPORT,
         ] {
             self.enable(id, !enabled);
         }
@@ -685,32 +874,45 @@ impl Workspace {
             }
             FILTER => self.refresh_lines(),
             LINES => self.detail(),
-            303 | 304 => self.next(id == 303),
+            303 | 304 | NEXT_FLAG => self.next(id),
             MENTION => self.candidates(),
             OPTIONS => self.enable(
                 ACCEPT,
                 !self.saved && self.selected_index(OPTIONS).is_some(),
             ),
             CONFIRM if !self.saved => {
-                self.review.confirmed = self.checked(CONFIRM) && self.review.pending() == 0;
-                self.enable(SAVE, self.review.can_save());
+                self.review.confirmed = self.checked(CONFIRM) && self.review.ready();
+                self.review_status();
             }
             SAVE if !self.saved && self.review.can_save() && self.checked(CONFIRM) => {
-                let path = conversation::save(&self.review, self.directory.as_deref())
-                    .map_err(|e| e.to_string())?;
+                let path =
+                    conversation::save(&self.review, self.directory.as_deref(), Export::Transcript)
+                        .map_err(|e| e.to_string())?;
                 self.saved = true;
-                let saved = ui.choose("Сохранено:", "Saved in");
-                self.set(13, &format!("{saved} %LOCALAPPDATA%\\TinyASR\\Reviewed"));
                 self.detail();
                 self.review_status();
                 let title = ui.choose("Текст сохранён:", "Reviewed text saved:");
                 self.message(&format!("{title}\n{}", path.display()), MB_OK);
             }
-            ACCEPT | KEEP | EDIT | REDACT | RESET if !self.saved => {
+            INCLUDE => {
+                if let Some(i) = self
+                    .current
+                    .filter(|&i| self.review.lines[i].report_allowed())
+                {
+                    self.review.lines[i].include = Some(self.checked(INCLUDE));
+                    self.report_saved = false;
+                }
+            }
+            REPORT => self.preview_report()?,
+            ACCEPT | KEEP | EDIT | REDACT | RESET | ACK if !self.saved => {
                 let Some(i) = self.current else { return Ok(()) };
                 let line = &self.review.lines[i];
                 let pending = line.pending();
+                let flagged = usize::from(line.needs_review());
                 match id {
+                    ACK if pending == 0 && line.needs_review() => {
+                        self.review.lines[i].flags_reviewed = true
+                    }
                     ACCEPT | KEEP if !line.redacted && line.edited.is_none() => {
                         let Some(j) = self
                             .selected_index(MENTION)
@@ -746,10 +948,15 @@ impl Workspace {
                     RESET => self.review.lines[i].reset(),
                     _ => return Ok(()),
                 }
+                if !matches!(id, ACK | RESET) {
+                    self.review.lines[i].refresh(self.directory.as_deref());
+                }
+                self.report_saved = false;
                 self.review.confirmed = false;
                 self.send(CONFIRM, BM_SETCHECK, 0, 0);
                 let line = &self.review.lines[i];
                 self.pending = self.pending - pending + line.pending();
+                self.flags = self.flags - flagged + usize::from(line.needs_review());
                 if self.read(FILTER).is_empty() {
                     let text = wide(&row(line, &line.rendered(self.directory.as_deref())));
                     self.send(LINES, LB_DELETESTRING, i, 0);
@@ -771,7 +978,7 @@ impl Workspace {
     pub fn tray_status(&self) -> (*const u16, &'static str) {
         let ui = self.ui;
         match self.phase {
-            Phase::Prepare | Phase::Loading | Phase::Review => (
+            Phase::Prepare | Phase::Loading | Phase::Review | Phase::Report => (
                 IDI_APPLICATION,
                 ui.choose("Беседа с врачом", "Private HCP conversation"),
             ),
@@ -827,11 +1034,9 @@ impl Workspace {
             }
             CONSENT => self.source_info(),
             START if self.checked(CONSENT) => {
-                let source = match self.selected_index(SOURCE) {
-                    Some(0) => Source::Mic,
-                    Some(1) => Source::Both,
-                    Some(2) => Source::Playback,
-                    Some(3) => {
+                let source = match self.selected(SOURCE, &SOURCES) {
+                    Some((Some(mode), _, _)) => Source::Live(*mode),
+                    Some((None, _, _)) => {
                         let Some(path) = pick_file(self.hwnd, false)? else {
                             return Ok(());
                         };
@@ -1050,9 +1255,16 @@ mod tests {
                 let w = Workspace::new(null_mut(), ui, "en", "").unwrap();
                 assert!(w.read(101).contains(&format!("{import} CSV / SQLite")));
                 assert!(w.read(CONSENT).contains(consent));
-                w.select(SOURCE, Some(1));
+                w.select(SOURCE, Some(4));
                 w.source_info();
                 assert!(w.read(114).contains(warning));
+                for (index, mode) in [(1, Mode::TeamsOnly), (2, Mode::TeamsWithMic)] {
+                    w.select(SOURCE, Some(index));
+                    w.source_info();
+                    assert_eq!(w.selected(SOURCE, &SOURCES).unwrap().0, Some(mode));
+                    assert!(w.read(114).contains("Teams"));
+                    assert!(!w.read(114).contains(warning));
+                }
             }
         }
     }
@@ -1075,15 +1287,50 @@ mod tests {
             assert_eq!(w.review.pending(), 3);
             assert_eq!(IsWindowEnabled(GetDlgItem(w.hwnd, CONFIRM)), 0);
             for _ in 0..3 {
-                w.next(true);
+                w.next(303);
                 w.select(OPTIONS, Some(0));
                 w.review_action(ACCEPT).unwrap();
             }
             assert_eq!(w.review.pending(), 0);
+            assert_eq!(w.flags, 1);
+            assert_eq!(IsWindowEnabled(GetDlgItem(w.hwnd, REPORT)), 0);
+            assert_eq!(IsWindowEnabled(GetDlgItem(w.hwnd, CONFIRM)), 0);
+            w.next(NEXT_FLAG);
+            assert!(w.read(306).contains("dizziness"));
+            assert!(w.read(12).contains("reaction"));
+            w.review_action(ACK).unwrap();
+            assert_eq!(w.flags, 0);
+            w.review_action(REPORT).unwrap();
+            assert!(w.read(REPORT_TEXT).contains("FICTIONAL DEMO"));
+            assert!(w.read(REPORT_TEXT).contains("[00:00:07] Mic [bookmark]"));
+            for heading in [
+                "Possible reactions",
+                "Follow-ups and requests",
+                "Questions",
+                "Access and coverage",
+            ] {
+                assert!(w.read(REPORT_TEXT).contains(heading), "missing {heading}");
+            }
+            assert!(w.read(REPORT_TEXT).contains("Velunexa"));
+            assert!(!w.read(REPORT_TEXT).contains("Valenix"));
+            assert!(!w.checked(APPROVE));
+            assert_eq!(IsWindowEnabled(GetDlgItem(w.hwnd, SAVE_REPORT)), 0);
+            w.send(APPROVE, BM_SETCHECK, 1, 0);
+            w.report_action(APPROVE).unwrap();
+            assert_ne!(IsWindowEnabled(GetDlgItem(w.hwnd, SAVE_REPORT)), 0);
+            assert!(!w.review.can_save());
+            w.report_action(BACK).unwrap();
+            assert!(w.read(REPORT_TEXT).is_empty());
+            w.send(INCLUDE, BM_SETCHECK, 0, 0);
+            w.review_action(INCLUDE).unwrap();
+            w.review_action(REPORT).unwrap();
+            assert!(!w.read(REPORT_TEXT).contains("dizziness"));
+            assert!(!w.checked(APPROVE));
+            w.report_action(BACK).unwrap();
             w.send(CONFIRM, BM_SETCHECK, 1, 0);
             w.review_action(CONFIRM).unwrap();
             assert!(w.review.can_save());
-            w.next(false);
+            w.next(304);
             assert!(w.read(PREVIEW).contains("Friday"));
             w.review_action(REDACT).unwrap();
             assert!(!w.checked(CONFIRM));

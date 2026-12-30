@@ -136,23 +136,22 @@ fn write_line(out: &mut impl Write, label: &str, secs: u64, text: &str) -> io::R
 pub fn run(
     model: &Models,
     lang: &str,
-    with_mic: bool,
+    mode: speech::Mode,
     microphone: &str,
     ui: UiLanguage,
     stop: Receiver<()>,
     started: impl FnOnce(),
 ) -> Result<Option<PathBuf>, String> {
     let langs = speech::languages(lang);
-    let mode = if with_mic {
-        speech::Mode::Mixed
-    } else {
-        speech::Mode::LoopbackOnly
-    };
     let audio = speech::Recording::new(mode, 1.0, 1.0, microphone)?;
     let (path, mut file) = new_file().map_err(|e| e.to_string())?;
     started();
     let labels = [
-        ui.choose("Система", "Playback"),
+        if mode.teams() {
+            "Teams"
+        } else {
+            ui.choose("Система", "Playback")
+        },
         ui.choose("Микрофон", "Mic"),
     ];
     let (mut wrote, mut io_err) = (false, Ok(()));

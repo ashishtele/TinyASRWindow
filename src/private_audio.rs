@@ -14,9 +14,7 @@ const MAX_BLOCK_SAMPLES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
-    Both,
-    Mic,
-    Playback,
+    Live(Mode),
     Wav(PathBuf),
 }
 
@@ -50,9 +48,7 @@ pub fn run(
 ) -> Result<(), String> {
     let langs = speech::languages(lang);
     let mode = match source {
-        Source::Both => Mode::Mixed,
-        Source::Mic => Mode::MicOnly,
-        Source::Playback => Mode::LoopbackOnly,
+        Source::Live(mode) => mode,
         Source::Wav(path) => {
             let reader = hound::WavReader::open(&path).map_err(|e| e.to_string())?;
             return run_wav_reader(reader, Track::new(model, &langs), control, emit);
@@ -169,10 +165,10 @@ fn run_live_with<C: Capture, R: Recognizer>(
     make_rec: impl FnMut(bool) -> R,
     emit: impl FnMut(Event) -> bool,
 ) -> Result<(), String> {
-    let err = if mode == Mode::LoopbackOnly {
-        "Playback capture failed"
-    } else {
+    let err = if mode.has_mic() {
         "Microphone capture failed"
+    } else {
+        "Playback capture failed"
     };
     let recv = |w| match poll_rx(&control, w, |c| c.unwrap_or(Control::Cancel)) {
         Some(Control::Stop) if control.try_iter().any(|c| c == Control::Cancel) => {
@@ -199,15 +195,11 @@ fn run_live_core<C: Capture, R: Recognizer>(
     let (mut offset, mut open_ev) = (Duration::ZERO, Event::Started);
     loop {
         let mut cap = Guard(open_capture(mode)?);
-        let rate = if mode == Mode::LoopbackOnly {
-            0
-        } else {
-            cap.0.mic_rate()
-        };
+        let rate = if mode.has_mic() { cap.0.mic_rate() } else { 0 };
         let mut resampler = Resampler::new(rate);
         let mut tracks = [
             (mode != Mode::MicOnly).then(|| (make_rec(false), 0usize)),
-            (mode != Mode::LoopbackOnly).then(|| (make_rec(true), 0usize)),
+            mode.has_mic().then(|| (make_rec(true), 0usize)),
         ];
         let t0 = Instant::now();
         if !emit(open_ev) {
@@ -621,6 +613,51 @@ mod tests {
         .unwrap();
         assert!(state.stopped.load(Ordering::SeqCst));
         assert!(state.dropped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn teams_scope_is_preserved_across_pause_and_excludes_unselected_mic() {
+        for mode in [Mode::TeamsOnly, Mode::TeamsWithMic] {
+            let (tx, rx) = mpsc::channel();
+            let mut opened = Vec::new();
+            let mut sources = Vec::new();
+            run_live_with(
+                mode,
+                rx,
+                Duration::ZERO,
+                |route| {
+                    opened.push(route);
+                    let state = Arc::new(FakeCaptureState {
+                        stopped: AtomicBool::new(false),
+                        dropped: AtomicBool::new(false),
+                    });
+                    Ok(FakeCapture::new(
+                        16_000,
+                        vec![(vec![0.5; 1600], vec![0.4; 1600])],
+                        state,
+                    ))
+                },
+                |_| PulseRecognizer::new(1, "test", Arc::default()),
+                |event| {
+                    match event {
+                        Event::Started => tx.send(Control::Pause).unwrap(),
+                        Event::Paused(true) => tx.send(Control::Resume).unwrap(),
+                        Event::Paused(false) => tx.send(Control::Stop).unwrap(),
+                        Event::Line { mic, .. } => sources.push(mic),
+                        Event::Progress(_) => unreachable!(),
+                    }
+                    true
+                },
+            )
+            .unwrap();
+            assert_eq!(opened, [mode, mode]);
+            let expected = if mode == Mode::TeamsOnly {
+                vec![false]
+            } else {
+                vec![false, true]
+            };
+            assert_eq!(sources, expected.repeat(2));
+        }
     }
 
     #[test]
