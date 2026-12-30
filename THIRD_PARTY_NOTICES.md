@@ -1,26 +1,20 @@
-# Third-party notices / Сторонние компоненты
+# Third-party notices
 
 This repository is an independent Windows dictation utility. Its code is GPL-3.0-or-later. The components below keep their own notices and terms.
 
-Это независимая утилита диктовки под Windows. Её код распространяется под GPL-3.0-or-later. У сторонних компонентов сохраняются их условия и уведомления.
-
-## Embedded models / Встроенные модели
+## Embedded models
 
 - **tinyasr en/ru/uk**: [upstream model at `fcb04d3b46fde69a6f73461a75567f94d613f0f9`](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/en-ru-uk.tzf.gz), GPL-3.0-or-later. See the [upstream README](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/README.md), [model checkpoints and training information](https://huggingface.co/TelegramMessenger/TinyASR), and [YODAS v3 dataset attribution](https://huggingface.co/datasets/espnet/yodas3). The build losslessly repacks the model into four independent gzip streams; the decoded weights are unchanged.
 - **Silero VAD**: [unchanged copy bundled upstream](https://github.com/dkaraush/tinyasr/blob/fcb04d3b46fde69a6f73461a75567f94d613f0f9/models/silero_vad.onnx.gz), [MIT license](licenses/SILERO-MIT.txt).
-- [File versions and SHA-256 / Версии и контрольные суммы](models/SOURCES.txt).
+- [File versions and SHA-256](models/SOURCES.txt).
 
-## App assets / Ресурсы приложения
+## App assets
 
 The tray icon and the four pairs of local cue sounds are project assets. No Telegram or GitHub logos or system audio samples are bundled as project assets.
 
-Значок трея и четыре пары звуковых сигналов относятся к ресурсам проекта. Логотипы Telegram и GitHub и звуковые файлы Windows не входят в поставку.
-
-## Rust dependencies / Зависимости Rust
+## Rust dependencies
 
 Versions are pinned in [Cargo.lock](Cargo.lock). This list covers the Windows x64 build graph, including build-time dependencies. The original license choices are preserved.
-
-Версии зафиксированы в [Cargo.lock](Cargo.lock). Ниже зависимости сборки Windows x64, включая инструменты сборки.
 
 | Component | License as declared | Source |
 | --- | --- | --- |

@@ -1,73 +1,86 @@
 # TinyASR for Windows
 
-Transcribe meetings and dictate into any app on Windows x64. Speech recognition runs offline in a single executable with English, Russian, and Ukrainian models built in.
+Dictate into a text box or transcribe a Teams call. TinyASR runs offline and understands English, Russian, and Ukrainian.
 
-[Русский](README.ru.md) · [Changelog](CHANGELOG.md)
+[Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/raw/refs/heads/main/release/TinyASR.exe) · [Changelog](CHANGELOG.md)
 
-## Get started
+Run `TinyASR.exe`, choose your microphone, and click **Start practice**. You'll see what TinyASR heard. The text disappears when you close setup.
 
-[Download TinyASR.exe for Windows x64](https://github.com/ashishtele/TinyASRWindow/raw/refs/heads/main/release/TinyASR.exe) or [build from source](#build-from-source). No installer is needed.
+Right-click the icon near the Windows clock for settings. TinyASR starts with Windows by default. Uncheck **Start with Windows** to turn that off.
 
-Run `TinyASR.exe` and choose a microphone in **Setup and microphone**. Try **Start practice** and **Stop practice** to check recognition without changing your clipboard. Practice text disappears when you close setup.
+## Dictate into a text box
 
-Right-click the tray icon to reopen setup, choose **Recognition language**, or disable **Start with Windows** (enabled on first launch).
+Click where you want the text. Hold **Left Ctrl** while you speak, then release it to paste. TinyASR won't send the message. If you switched windows too soon, choose **Copy last dictation** from the tray menu.
 
-## Private rep–HCP conversations
+You can also start and stop dictation from the menu. Each dictation lasts up to 60 seconds. Meetings have no such limit.
 
-Choose **Private HCP conversation** in the tray. **Try fictional demo** opens a sample review without starting the microphone or reading your files. Try resolving “Dr. Mairo Landel” and “Valenix” without adding aliases.
+<details>
+<summary>Fix a word TinyASR keeps getting wrong</summary>
 
-1. **Prepare.** Choose **Import local CSV / SQLite** and select an approved directory. Search for physicians or products and add expected names to the call. The shortlist breaks ties; it never authorizes a replacement. Without a directory, you can still transcribe and edit, but there are no name checks.
-2. **Transcribe.** Select in-person microphone, Teams playback + microphone, playback only, or a local WAV. Confirm permission first. Playback includes all apps on the default output; Teams mute does not mute TinyASR. Participants are not notified. For live calls, pause or resume capture, bookmark a line, then **Stop and review**. Audio source labels do not identify speakers.
-3. **Review.** Compare each suggested spelling with the original and choose **Use selected name** or **Keep original**. Use **Edit text** for missed words and **Redact line** to exclude sensitive content. Verify doses, negations and identities yourself: the directory checks text after recognition, not clinical facts.
-4. **Save or discard.** Confirm review and select **Save reviewed text** to create a plain-text file in `%LOCALAPPDATA%\TinyASR\Reviewed`. Closing without saving discards the working transcript. The app does not save private audio, automatically copy text to the clipboard, learn from the call, or retain the imported directory. Existing CSV and WAV files remain on disk.
+Open **Personal vocabulary** and add one rule per line. For example, `GitHub` sets the capitalization and `get hub = GitHub` replaces a phrase.
 
-### Local name directory
+Or enable learning in setup and use **Correct last dictation** to fix a phrase of up to three words. TinyASR learns the change after you make it in two separate dictations. It doesn't read edits in other apps. You can clear learned corrections in **Personal vocabulary**.
 
-TinyASR checks listed aliases and spelling first. For English names it also looks for similar sounds in the recognized text, including words split into syllables. **Sounds similar** is a suggestion, not a verified identity. **Ambiguous** means you must select a candidate or keep the original. No corrections are learned from private calls.
+These rules apply to dictation only.
 
-Both formats use `kind` (`drug` or `physician`), `name` (canonical spelling) and `aliases` (optional spellings separated by `|`). Limit: 25,000 names, 12 aliases per name, 75,000 forms total and 4 MiB of directory data.
+</details>
 
-- **CSV:** Use the [fictional UTF-8 example](examples/fictional-directory.csv), including the header. One record per line.
-- **SQLite:** Select a closed, standalone `.db`, `.sqlite` or `.sqlite3` snapshot (up to 16 MiB, DELETE journal mode) with a `directory(kind TEXT, name TEXT, aliases TEXT)` table. `aliases` may be NULL. TinyASR reads a copy in memory using Windows SQLite. There is no live connection, background sync or write-back. Reimport to refresh. If your Windows version lacks SQLite snapshot support, use CSV.
+## Transcribe a call
 
-Keep real data on approved local storage outside the repository and cloud-synced folders. Suggestions do not validate medical facts or guarantee compliance.
+**Start meeting** saves text as people speak. To review the transcript before saving anything, choose **Private HCP conversation** instead.
 
-## Standard Teams meetings (automatic text saving)
+Get everyone's permission first. TinyASR doesn't join the call or notify participants. It hears **all apps** playing through the default Windows output, so close anything you don't want transcribed. If you include your microphone, **muting Teams doesn't mute TinyASR**.
 
-Get participants' permission first. TinyASR does not join the call or notify participants.
+### Teams meetings
 
-1. Set the Teams speaker to the Windows default output and select the same microphone in Teams and TinyASR. A headset helps prevent echo.
-2. From the tray, choose **Start meeting (playback + mic)** for both sides or **Start meeting (playback only)** to leave out your microphone.
-3. When finished, choose **Stop and save transcript**, then **Open transcripts folder**. Leaving the call does not stop transcription.
+1. Set the Teams speaker to the Windows default output. If you want your own voice in the transcript, select the same microphone in Teams and TinyASR.
+2. In the tray menu, choose **Start meeting (playback + mic)** or **Start meeting (playback only)**.
+3. Choose **Stop and save transcript** when you're done. Leaving Teams doesn't stop TinyASR.
 
-**Both modes capture all apps on the default audio output.** In mic mode, muting yourself in Teams does not mute TinyASR. If you switch devices, restart transcription.
+Use **Open transcripts folder** to find the timestamped text in `%LOCALAPPDATA%\TinyASR\Transcripts`. `Mic` and `Playback` tell you where the sound came from, not who spoke. TinyASR doesn't save the audio.
 
-Meeting mode saves timestamped text under `%LOCALAPPDATA%\TinyASR\Transcripts`. The labels `Playback` and `Mic` identify audio sources, not individual speakers. No audio is saved, and nothing is pasted into Teams.
+### Private conversations with healthcare professionals
 
-## Dictate into a text field
+Open **Private HCP conversation → Try fictional demo**. You'll see “Valenix” in the transcript and “Velunexa” as a suggested spelling. Nothing changes until you approve it. The demo doesn't use your microphone.
 
-Click a text field, hold **Left Ctrl**, speak, then release to paste. Alternatively, use **Start dictation** and **Stop dictation** in the tray. The waveform responds to audio; three dots mean recognition is in progress.
+For a real conversation:
 
-Consecutive dictations in the same field adjust spacing and capitalization. Typing, clicking, switching fields, or waiting 30 seconds resets the sequence. Each dictation lasts up to 60 seconds. Use **Copy last dictation** if the target lost focus.
+1. If you want name suggestions, choose **Import local CSV / SQLite**. Shortlist the physicians and products you expect to discuss to break ties between similar names.
+2. Select your microphone, computer audio, both, or a local WAV file. Confirm you have permission. During a live call you can pause or bookmark a line.
+3. Choose **Stop and review**. Accept or reject each suggestion, edit mistakes, and redact sensitive lines. Double-check names, doses, and words like “not.”
+4. Choose **Save reviewed text** to save a plain-text file in `%LOCALAPPDATA%\TinyASR\Reviewed`, or close without saving to discard it.
 
-## Personal vocabulary
+Until you save, the transcript stays in memory. TinyASR doesn't save the audio, copy private text to the clipboard, or learn from the call. It forgets the directory when you close the conversation. Your original files stay on disk.
 
-In **Personal vocabulary**, enter one term per line for preferred spelling (`GitHub`) or a phrase replacement (`get hub = GitHub`). These rules apply after recognition, not to meetings or practice.
+<details>
+<summary>Set up a directory of physicians and medications</summary>
 
-To learn replacements, enable **Learn from corrections** in setup. Choose **Correct last dictation** and change one phrase of up to three words. The same correction in **two separate dictations** activates it. TinyASR never reads text from other apps. Review or clear the local phrase pairs in **Personal vocabulary**. Turning learning off pauses learned rules but keeps manual ones.
+Start with the [sample CSV](examples/fictional-directory.csv). Use UTF-8, keep the header, and put one entry on each line. Leave `aliases` blank or separate alternate spellings with `|`.
+
+```csv
+kind,name,aliases
+drug,Velunexa,vel you nexa|velun eksa
+physician,Dr. Mira Lendell,
+```
+
+TinyASR checks the transcript against the directory after recognition. For English names, it also looks for similar sounds, so you don't have to list every misspelling.
+
+For SQLite, use a closed `.db`, `.sqlite`, or `.sqlite3` file in `DELETE` journal mode, up to 16 MiB. The table must be `directory(kind TEXT, name TEXT, aliases TEXT)`. `aliases` can be `NULL`. TinyASR reads a copy in memory. It never writes back or syncs changes. Import the file again to refresh it. If your version of Windows doesn't support SQLite snapshots, use CSV.
+
+Both formats allow 25,000 names, 12 aliases per name, 75,000 names and aliases combined, and 4 MiB of directory data. Keep real directories on approved local storage, outside this repository and cloud-synced folders.
+
+</details>
 
 ## Build from source
 
-Install [stable Rust](https://rustup.rs/) for Windows x64 and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++** and the Windows SDK. Alternatively, use Rust's GNU target with MinGW-w64, including `windres`, `dlltool`, and the GCC runtime libraries.
-
-From the repository root:
+Install [Rust](https://rustup.rs/) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++** and the Windows SDK. For Rust's GNU target, use MinGW-w64 with `windres`, `dlltool`, and the GCC runtime libraries instead. From the repository root, run:
 
 ```powershell
 cargo test --release --locked
 cargo build --release --locked
 ```
 
-The portable executable is `target\release\TinyASR.exe`. Only this file is needed to run the app. The root is the single Cargo project; running Cargo from `tinyasr` uses the same build.
+You only need `target\release\TinyASR.exe` to run the app.
 
 ## License and credits
 

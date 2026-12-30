@@ -20,5 +20,4 @@ Cargo.lock
 Thumbs.db
 
 # Models (large files - download from HF)
-tinyasr/models/*.gz
 jekaok-tinyasr/models/*.gz
