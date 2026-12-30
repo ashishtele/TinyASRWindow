@@ -1,3 +1,4 @@
+use crate::wasapi_loopback::WasapiLoopback;
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SampleFormat, SizedSample, StreamConfig,
@@ -118,13 +119,6 @@ struct Data {
     cap: usize,
 }
 
-/// Stream source: microphone or loopback
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Microphone,
-    Loopback,
-}
-
 /// Recording mode
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -135,7 +129,7 @@ pub enum Mode {
 
 pub struct Recording {
     mic_stream: Option<cpal::Stream>,
-    loop_stream: Option<cpal::Stream>,
+    loopback: Option<WasapiLoopback>,
     data: Arc<Mutex<Data>>,
     rate: u32,
     pub error: Arc<AtomicBool>,
@@ -158,31 +152,32 @@ impl Recording {
             None
         };
 
-        // Loopback device - try to find one
-        let loop_device = if mode != Mode::MicOnly {
-            find_loopback_device(&host)
+        // WASAPI Loopback for system audio
+        let mut loopback = if mode != Mode::MicOnly {
+            Some(WasapiLoopback::new()?)
         } else {
             None
         };
 
         // Validate we have at least one device
-        if mic_device.is_none() && loop_device.is_none() {
+        if mic_device.is_none() && loopback.is_none() {
             return Err("Нет доступных устройств записи".into());
         }
 
-        // Determine config and rate from available device
+        // Determine config and rate from microphone
         let (config, rate) = if let Some(ref dev) = mic_device {
             let supported = dev.default_input_config().map_err(|e| e.to_string())?;
             let cfg: StreamConfig = supported.config();
             let rate = supported.sample_rate();
             (cfg, rate)
-        } else if let Some(ref dev) = loop_device {
-            let supported = dev.default_input_config().map_err(|e| e.to_string())?;
-            let cfg: StreamConfig = supported.config();
-            let rate = supported.sample_rate();
-            (cfg, rate)
         } else {
-            return Err("Не удалось определить формат аудио".into());
+            // Loopback only - use default 16kHz
+            let cfg = StreamConfig {
+                channels: 1,
+                sample_rate: RATE,
+                buffer_size: cpal::BufferSize::Default,
+            };
+            (cfg, RATE)
         };
 
         if rate == 0 || rate > 384000 || config.channels == 0 {
@@ -216,30 +211,14 @@ impl Recording {
             None
         };
 
-        // Build loopback stream
-        let loop_stream = if let Some(dev) = loop_device {
-            let supported = dev.default_input_config().map_err(|e| e.to_string())?;
-            let config: StreamConfig = supported.config();
-            let stream = match supported.sample_format() {
-                SampleFormat::F32 => stream_loop::<f32>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::F64 => stream_loop::<f64>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::I16 => stream_loop::<i16>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::U16 => stream_loop::<u16>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::I32 => stream_loop::<i32>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::U32 => stream_loop::<u32>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::I8 => stream_loop::<i8>(&dev, config, &data, &error, loop_gain)?,
-                SampleFormat::U8 => stream_loop::<u8>(&dev, config, &data, &error, loop_gain)?,
-                _ => return Err("Формат системного аудио не поддерживается".into()),
-            };
-            stream.play().map_err(|e| e.to_string())?;
-            Some(stream)
-        } else {
-            None
-        };
+        // Start loopback capture
+        if let Some(ref mut lb) = loopback {
+            lb.start(loop_gain);
+        }
 
         Ok(Self {
             mic_stream,
-            loop_stream,
+            loopback,
             data,
             rate,
             error,
@@ -250,8 +229,18 @@ impl Recording {
     }
 
     pub fn finish(self) -> (Vec<f32>, u32) {
+        // Collect loopback data before dropping
+        if let Some(lb) = self.loopback {
+            let loop_data = lb.take_data();
+            if !loop_data.is_empty() {
+                let mut data = self.data.lock().unwrap();
+                // Mix loopback data into main buffer (simple append for now)
+                // In Mixed mode, we'd want proper mixing, but for now just extend
+                data.pcm.extend(loop_data);
+            }
+        }
+
         drop(self.mic_stream);
-        drop(self.loop_stream);
         (
             self.data
                 .lock()
@@ -270,52 +259,7 @@ impl Recording {
     }
 }
 
-/// Try to find a loopback device on Windows
-fn find_loopback_device(host: &cpal::Host) -> Option<cpal::Device> {
-    // In cpal 0.18, loopback devices may not be exposed via device enumeration
-    // Fall back to default input device if it happens to be a loopback
-    host.default_input_device()
-}
-
 fn stream_mic<T: SizedSample>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    data: &Arc<Mutex<Data>>,
-    error: &Arc<AtomicBool>,
-    gain: f32,
-) -> Result<cpal::Stream, String>
-where
-    f32: FromSample<T>,
-{
-    let channels = config.channels as usize;
-    let data = Arc::clone(data);
-    let error = Arc::clone(error);
-    device.build_input_stream(
-        config,
-        move |samples: &[T], _| {
-            if let Ok(mut b) = data.lock() {
-                for frame in samples.chunks_exact(channels) {
-                    if b.pcm.len() >= b.cap {
-                        break;
-                    }
-                    let v = frame
-                        .iter()
-                        .map(|sample| sample.to_sample::<f32>())
-                        .sum::<f32>()
-                        / channels as f32;
-                    let v = (v * gain).clamp(-1.0, 1.0);
-                    b.pcm.push(if v.is_finite() { v } else { 0.0 });
-                }
-            }
-        },
-        move |_| {
-            error.store(true, Ordering::Relaxed);
-        },
-        None,
-    ).map_err(|e| e.to_string())
-}
-
-fn stream_loop<T: SizedSample>(
     device: &cpal::Device,
     config: StreamConfig,
     data: &Arc<Mutex<Data>>,

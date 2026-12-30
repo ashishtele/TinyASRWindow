@@ -4,6 +4,7 @@ mod autostart;
 mod ducking;
 mod speech;
 mod ui;
+mod wasapi_loopback;
 use ui::UiLanguage;
 #[cfg(not(windows))]
 compile_error!("TinyASR Dictation targets Windows.");
