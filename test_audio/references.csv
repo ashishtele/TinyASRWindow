@@ -1,0 +1,44 @@
+# TinyASR Baseline Test Set
+# Format: filename.wav,reference transcript
+# 
+# Record 20-30 clips representing YOUR actual dictation style:
+# - Normal sentences
+# - Numbers/dosages
+# - Domain jargon (drug names, acronyms, physician names)
+# - Your mic, your environment, your cadence
+#
+# Example:
+# clip_001.wav,Hello doctor Mira Lendell we discussed Velunexa at our last meeting
+# clip_002.wav,The patient is prescribed twenty milligrams of Meridose XR twice daily
+# clip_003.wav,Follow up on Friday with doctor Mara Lendell regarding the Valenix trial
+
+clip_001.wav,
+clip_002.wav,
+clip_003.wav,
+clip_004.wav,
+clip_005.wav,
+clip_006.wav,
+clip_007.wav,
+clip_008.wav,
+clip_009.wav,
+clip_010.wav,
+clip_011.wav,
+clip_012.wav,
+clip_013.wav,
+clip_014.wav,
+clip_015.wav,
+clip_016.wav,
+clip_017.wav,
+clip_018.wav,
+clip_019.wav,
+clip_020.wav,
+clip_021.wav,
+clip_022.wav,
+clip_023.wav,
+clip_024.wav,
+clip_025.wav,
+clip_026.wav,
+clip_027.wav,
+clip_028.wav,
+clip_029.wav,
+clip_030.wav,
