@@ -149,7 +149,7 @@ pub fn recognize(m: &Models, audio: &[f32], rate: u32, language: &str) -> String
 
 pub fn languages(language: &str) -> Vec<&str> {
     if language == "auto" {
-        vec!["en", "ru", "uk"]
+        vec!["en-US", "en-CA", "en-GB", "en-AU"]
     } else {
         vec![language]
     }

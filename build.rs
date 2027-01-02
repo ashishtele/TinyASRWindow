@@ -21,7 +21,7 @@ fn main() -> io::Result<()> {
         .manifest_required()
         .expect("compile the TinyASR icon");
     // Independent gzip members let the app load weights concurrently without an on-disk cache.
-    let path = "models/en-ru-uk.tzf.gz";
+    let path = "models/en.tzf.gz";
     println!("cargo:rerun-if-changed={path}");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let mut weights = Vec::new();

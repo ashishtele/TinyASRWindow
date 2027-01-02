@@ -56,7 +56,7 @@ mod tests {
     fn parallel_load_is_byte_identical_to_the_original_model() {
         let (actual, _) = load().unwrap();
         let mut original = Vec::new();
-        GzDecoder::new(&include_bytes!("../models/en-ru-uk.tzf.gz")[..])
+        GzDecoder::new(&include_bytes!("../models/en.tzf.gz")[..])
             .read_to_end(&mut original)
             .unwrap();
         assert!(original == actual);
